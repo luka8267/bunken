@@ -40,8 +40,13 @@ Manual smoke test:
 - login
 - add/search/list a paper
 - open 3-pane list
+- change list pages, select papers on two pages, then restrict to a nested collection
+- search for a PDF-only phrase and open the matching page
+- review a flagged item via `品質診断` and check the actual RIS/Word/BibTeX downloads
+- in an isolated test library, edit and undo one title; trash and restore the same
+  item and verify status, notes, file paths, tags and memberships are preserved
 - open PDF reading page
-- create a PDF annotation rectangle and jump back to it with `ページへ`
+- open a PDF annotation and jump back to the correct page
 - run import preview without importing
 - open duplicate history
 - open document citation view
@@ -58,6 +63,7 @@ python -m py_compile `
   bunkenn\word-app\api\shared\bunken_models.py
 python -m unittest discover -s tests -v
 node --check bunkenn\word-app\static\taskpane.js
+node --test tests/test_taskpane_*.js
 npm run build
 ```
 
@@ -71,6 +77,9 @@ Manual smoke test:
 - style switching updates existing citations
 - document citation sync shows context count
 - a merged paper prompts for review; cancelling or an ambiguous target leaves Word unchanged
+- manually relink an unresolved paper in a test document; compare citations and bibliography before applying
+- change the source after preview and confirm that updating is blocked
+- make a submission copy and verify the original retains editable citations
 - refreshing an unrecognized or empty document does not clear synced citations
 
 ## 5. Chrome extension checks
@@ -113,6 +122,21 @@ Pass criteria:
 Do not print or commit access tokens, passwords, Vercel `.env` files, or Supabase service-role keys.
 
 ## 6. Deploy
+
+For the trash and history release, no schema migration or backfill is required.
+The reserved `items.extra.legacy_status` value `__bunken_trash_v1__` is visible
+as `paper_items_view.status`. `bunken_trash` holds the previous status and
+`bunken_revisions` holds up to 30 inverse patches in the same extra object.
+Deploy and verify the Word/extension API **before** enabling the Streamlit
+trash action. Test that Word excludes trashed records, the extension requests
+restoration for matching DOIs, and an ordinary null status stays visible.
+
+Rollback: keep readers that understand the marker and disable new trash writes
+first. Old readers may show trashed records as active. Before reverting those
+readers, confirm no trashed items remain for any account. If recovery is needed,
+take a verified DB backup, get authorization and use the current app's restore
+workflow. Never clear the marker directly or overwrite the whole extra object.
+Keep the API compatible until all clients can safely read the records.
 
 For Web Importer v0.3 deploy and verify the Word/API changes first. Only
 then distribute the new extension and update Streamlit. For a rollback,

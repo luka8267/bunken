@@ -9,6 +9,10 @@ import zipfile
 from urllib.parse import unquote
 
 from docx import Document
+from library_collections import CollectionTree
+from library_protection import (
+    LibraryConflict, TRASH_STATUS, change_trash_state, read_item, write_item,
+)
 
 try:
     from citeproc import Citation, CitationItem, CitationStylesBibliography, CitationStylesStyle
@@ -444,18 +448,42 @@ def make_safe_storage_filename(filename, default_ext=".pdf"):
     return f"{uuid.uuid4().hex}_{safe_name}{ext}"
 
 
+def _related_rows(supabase, table, columns, column, ids, *, order_by, filters=None):
+    # Bound both the URL size of PostgREST's in() filter and the result page size.
+    ids = list(dict.fromkeys(ids))
+    for start in range(0, len(ids), 60):
+        batch = ids[start:start + 60]
+        offset = 0
+        while True:
+            query = supabase.table(table).select(columns, count="exact").in_(column, batch)
+            for key, value in (filters or {}).items():
+                query = query.eq(key, value)
+            for field in order_by:
+                query = query.order(field)
+            page = query.range(offset, offset + 499).execute()
+            if page.count is None or (offset < page.count and not page.data):
+                raise RuntimeError("関連情報をすべて取得できませんでした。再読み込みしてください。")
+            yield from page.data or []
+            offset += len(page.data or [])
+            if offset >= page.count:
+                break
+
+
 def attach_author_lists(supabase, result):
     rows = result.data or []
     item_ids = [row["item_id"] for row in rows if row.get("item_id") and "authors" in row]
     if not item_ids:
         return result
-    authors = supabase.table("creators").select("item_id,first_name,last_name,literal_name,position").in_("item_id", item_ids).eq("creator_type", "author").order("position").execute().data or []
+    authors = _related_rows(
+        supabase, "creators", "item_id,first_name,last_name,literal_name,position",
+        "item_id", item_ids, order_by=("item_id", "position"), filters={"creator_type": "author"},
+    )
     grouped = {}
     for author in authors:
         if author.get("last_name"):
             value = {"family": author["last_name"], "given": author.get("first_name") or ""}
-        elif author.get("literal_name"):
-            value = {"literal": author["literal_name"]}
+        elif author.get("literal_name") or author.get("first_name"):
+            value = {"literal": author.get("literal_name") or author["first_name"]}
         else:
             continue
         grouped.setdefault(author["item_id"], []).append(value)
@@ -465,39 +493,59 @@ def attach_author_lists(supabase, result):
     return result
 
 
+def _active_only(result):
+    result.data = [row for row in result.data or [] if row.get("status") != TRASH_STATUS]
+    return result
+
+
+def _paper_pages(supabase, table, user_id, columns, *, trash=False):
+    rows = []
+    offset = 0
+    while True:
+        query = (supabase.table(table).select(add_column_if_missing(columns, "status"), count="exact")
+                 .eq("user_id", user_id))
+        if trash:
+            query = query.eq("status", TRASH_STATUS)
+        page = (query.order("updated_at" if trash else "display_order", desc=trash)
+                .order("id").range(offset, offset + 499).execute())
+        if page.count is None or (offset < page.count and not page.data):
+            raise RuntimeError("文献の取得が途中で停止しました。再読み込みしてください。")
+        rows.extend(page.data or [])
+        offset += len(page.data or [])
+        if offset >= page.count:
+            page.data = rows
+            if not trash:
+                _active_only(page)
+            page.count = len(page.data)
+            return page
+
+
+def fetch_trashed_papers(supabase, user_id, columns="*"):
+    return _paper_pages(supabase, PAPER_ITEMS_VIEW, user_id, columns, trash=True).data
+
+
 def fetch_user_papers(supabase, user_id, columns="*"):
     try:
-        result = (
-            supabase.table(PAPER_ITEMS_VIEW)
-            .select(columns)
-            .eq("user_id", user_id)
-            .order("display_order")
-            .execute()
-        )
-        return attach_author_lists(supabase, result)
+        result = _paper_pages(supabase, PAPER_ITEMS_VIEW, user_id, columns)
     except APIError as error:
         if is_missing_metadata_column_error(error):
             fallback_columns = strip_metadata_columns(columns)
             if fallback_columns != columns:
                 return fetch_user_papers(supabase, user_id, fallback_columns)
         if is_missing_relation_error(error):
-            return (
-                supabase.table("papers")
-                .select(strip_metadata_columns(columns))
-                .eq("user_id", user_id)
-                .order("display_order")
-                .execute()
-            )
+            return _paper_pages(supabase, "papers", user_id, strip_metadata_columns(columns))
         error_text = str(error).lower()
         if "uuid" in error_text or "user_id" in error_text:
             raise RuntimeError(
                 "papers.user_id と認証ユーザーの紐づけ、または RLS 設定を確認してください。"
             ) from error
         raise
+    return attach_author_lists(supabase, result)
 
 
 def search_user_papers(supabase, user_id, keyword, columns="id, title, authors, year"):
     normalized_keyword = (keyword or "").strip()
+    columns = add_column_if_missing(columns, "status")
     query = (
         supabase.table(PAPER_ITEMS_VIEW)
         .select(columns)
@@ -512,7 +560,7 @@ def search_user_papers(supabase, user_id, keyword, columns="id, title, authors, 
         )
 
     try:
-        return query.execute()
+        return _active_only(query.execute())
     except APIError as error:
         if is_missing_metadata_column_error(error):
             fallback_columns = strip_metadata_columns(columns)
@@ -539,7 +587,7 @@ def search_user_papers(supabase, user_id, keyword, columns="id, title, authors, 
             f"title.ilike.%{escaped_keyword}%,authors.ilike.%{escaped_keyword}%"
         )
 
-    return query.execute()
+    return _active_only(query.execute())
 
 
 def filter_papers(
@@ -590,9 +638,10 @@ def filter_papers(
 def fetch_user_papers_by_ids(supabase, user_id, paper_ids, columns="id, title"):
     if not paper_ids:
         return None
+    columns = add_column_if_missing(columns, "status")
 
     try:
-        return (
+        return _active_only(
             supabase.table(PAPER_ITEMS_VIEW)
             .select(columns)
             .eq("user_id", user_id)
@@ -612,7 +661,7 @@ def fetch_user_papers_by_ids(supabase, user_id, paper_ids, columns="id, title"):
         if not is_missing_relation_error(error):
             raise
 
-    return (
+    return _active_only(
         supabase.table("papers")
         .select(strip_metadata_columns(columns))
         .eq("user_id", user_id)
@@ -622,6 +671,7 @@ def fetch_user_papers_by_ids(supabase, user_id, paper_ids, columns="id, title"):
 
 
 def find_existing_user_paper_by_doi(supabase, user_id, doi, columns="id, title"):
+    columns = add_column_if_missing(columns, "status")
     normalized_doi = normalize_doi(doi).casefold()
     if not normalized_doi:
         return None
@@ -654,36 +704,24 @@ def find_existing_user_paper_by_doi(supabase, user_id, doi, columns="id, title")
             raise
         result = lookup("papers", strip_metadata_columns(columns))
 
-    return next(
-        (row for row in result.data or [] if normalize_doi(row.get("doi")).casefold() == normalized_doi),
-        None,
-    )
+    matches = [row for row in result.data or [] if normalize_doi(row.get("doi")).casefold() == normalized_doi]
+    return next((row for row in matches if row.get("status") != TRASH_STATUS), matches[0] if matches else None)
 
 
 def get_next_display_order(supabase, user_id):
+    # A hidden paper keeps its original position when it returns from Trash.
+    def highest(table):
+        result = (supabase.table(table).select("display_order")
+                  .eq("user_id", user_id).order("display_order", desc=True, nullsfirst=False)
+                  .limit(1).execute())
+        return int(result.data[0].get("display_order") or 0) if result.data else 0
+
     try:
-        result = fetch_user_papers(
-            supabase,
-            user_id,
-            columns="display_order",
-        )
-        values = [
-            int(row["display_order"])
-            for row in (result.data or [])
-            if row.get("display_order") is not None
-        ]
-        return (max(values) if values else 0) + 1
-    except Exception:
-        result = (
-            supabase.table("papers")
-            .select("display_order")
-            .eq("user_id", user_id)
-            .order("display_order", desc=True)
-            .limit(1)
-            .execute()
-        )
-        current_max = result.data[0]["display_order"] if result.data else 0
-        return (current_max or 0) + 1
+        return highest(PAPER_ITEMS_VIEW) + 1
+    except APIError as error:
+        if not is_missing_relation_error(error):
+            raise
+        return highest("papers") + 1
 
 
 def create_attachment_row(supabase, user_id, item_id, kind, storage_path):
@@ -704,16 +742,38 @@ def create_attachment_row(supabase, user_id, item_id, kind, storage_path):
     )
 
 
+def author_rows_for_input(authors):
+    # RIS AU lines and BibTeX "and" delimit people, not the comma in "family, given".
+    grouped = isinstance(authors, list)
+    if grouped:
+        names = authors
+    else:
+        text = normalize_text_db_value(authors)
+        grouped = ";" in text or "\n" in text
+        names = re.split(r"[;\n]", text) if grouped else text.split(",")
+    rows = []
+    for raw in names:
+        name = normalize_text_db_value(raw).strip()
+        if not name or name.casefold() in {"nan", "none", "null", "<na>"}:
+            continue
+        if grouped and name.count(",") == 1:
+            family, given = (part.strip() for part in name.split(","))
+            if family and given:
+                rows.append({"last_name": family, "first_name": given})
+                continue
+        rows.append({"literal_name": name})
+    return rows
+
+
 def create_item_creator_rows(supabase, item_id, authors):
-    names = [name.strip() for name in (authors or "").split(",") if name.strip()]
-    for position, name in enumerate(names, start=1):
+    for position, author in enumerate(author_rows_for_input(authors), start=1):
         (
             supabase.table("creators")
             .insert(
                 {
                     "item_id": item_id,
                     "creator_type": "author",
-                    "literal_name": name,
+                    **author,
                     "position": position,
                 }
             )
@@ -803,7 +863,7 @@ def create_legacy_paper(
         .insert(
             {
                 "title": title,
-                "authors": authors,
+                "authors": "; ".join(authors) if isinstance(authors, list) else authors,
                 "journal": journal,
                 "year": int(year),
                 "doi": doi or None,
@@ -1055,10 +1115,17 @@ def get_document_citation_usage_map(supabase, user_id, papers):
     if not paper_refs:
         return usage_map
 
-    documents_result = fetch_user_documents(supabase, user_id)
-    for document in documents_result.data or []:
-        citations_result = fetch_document_citations(supabase, document["id"])
-        for citation in citations_result.data or []:
+    documents = _reference_pages(
+        lambda: supabase.table("documents").select("id,title", count="exact")
+        .eq("user_id", user_id).order("updated_at", desc=True), 500,
+    )
+    for page in documents:
+        titles = {doc["id"]: doc.get("title") or "無題" for doc in page}
+        citations = _related_rows(
+            supabase, "document_citations", "document_id,citation_items,rendered_text,context_text,updated_at",
+            "document_id", titles, order_by=("document_id", "sort_order", "id"),
+        )
+        for citation in citations:
             for item in citation.get("citation_items") or []:
                 if not isinstance(item, dict):
                     continue
@@ -1067,7 +1134,7 @@ def get_document_citation_usage_map(supabase, user_id, papers):
                     continue
                 usage_map.setdefault(paper_id, []).append(
                     {
-                        "document_title": document.get("title") or "無題",
+                        "document_title": titles[citation["document_id"]],
                         "citation_text": citation.get("rendered_text") or "",
                         "context_text": citation.get("context_text") or "",
                         "reference_number": item.get("referenceNumber"),
@@ -1151,30 +1218,24 @@ def paper_has_document_citation_refs(supabase, user_id, paper_id):
 
 
 def fetch_user_collections(supabase, user_id):
-    return (
-        supabase.table("collections")
-        .select("id, name, parent_id, sort_order")
-        .eq("user_id", user_id)
-        .order("sort_order")
-        .order("name")
-        .execute()
-    )
+    rows = []
+    while True:
+        page = (supabase.table("collections")
+                .select("id, name, parent_id, sort_order", count="exact")
+                .eq("user_id", user_id).order("sort_order").order("name").order("id")
+                .range(len(rows), len(rows) + 499).execute())
+        if page.count is None or (not page.data and len(rows) < page.count):
+            raise RuntimeError("コレクションを最後まで取得できませんでした。")
+        rows.extend(page.data or [])
+        if len(rows) >= page.count:
+            page.data = rows
+            return page
 
 
-def create_collection(supabase, user_id, name):
-    normalized_name = (name or "").strip()
-    if not normalized_name:
-        raise ValueError("Collection name is required.")
-
-    max_result = (
-        supabase.table("collections")
-        .select("sort_order")
-        .eq("user_id", user_id)
-        .order("sort_order", desc=True)
-        .limit(1)
-        .execute()
-    )
-    current_max = max_result.data[0]["sort_order"] if max_result.data else 0
+def create_collection(supabase, user_id, name, parent_id=None):
+    tree = CollectionTree(fetch_user_collections(supabase, user_id).data)
+    normalized_name = tree.validate(name, parent_id)
+    current_max = max((row.get("sort_order") or 0 for row in tree.rows.values()), default=0)
 
     return (
         supabase.table("collections")
@@ -1182,6 +1243,7 @@ def create_collection(supabase, user_id, name):
             {
                 "user_id": user_id,
                 "name": normalized_name,
+                "parent_id": parent_id,
                 "sort_order": (current_max or 0) + 1,
             }
         )
@@ -1189,28 +1251,35 @@ def create_collection(supabase, user_id, name):
     )
 
 
-def update_collection(supabase, user_id, collection_id, name):
-    normalized_name = (name or "").strip()
-    if not normalized_name:
-        raise ValueError("Collection name is required.")
-
-    return (
+def update_collection(supabase, user_id, collection_id, name, *, parent_id):
+    tree = CollectionTree(fetch_user_collections(supabase, user_id).data)
+    normalized_name = tree.validate(name, parent_id, key=collection_id)
+    result = (
         supabase.table("collections")
-        .update({"name": normalized_name})
+        .update({"name": normalized_name, "parent_id": parent_id})
         .eq("id", collection_id)
         .eq("user_id", user_id)
         .execute()
     )
+    if not result.data:
+        raise ValueError("コレクションを更新できませんでした。")
+    return result
 
 
 def delete_collection(supabase, user_id, collection_id):
-    return (
+    tree = CollectionTree(fetch_user_collections(supabase, user_id).data)
+    if len(tree.subtree(collection_id)) != 1:
+        raise ValueError("先に子コレクションを別の場所に移動してください。")
+    result = (
         supabase.table("collections")
         .delete()
         .eq("id", collection_id)
         .eq("user_id", user_id)
         .execute()
     )
+    if not result.data:
+        raise ValueError("コレクションを削除できませんでした。")
+    return result
 
 
 def fetch_collection_paper_ids(supabase, collection_id):
@@ -1812,6 +1881,18 @@ def normalize_annotation_rect(rect):
     return normalized
 
 
+def drawing_comments(drawing_data):
+    """The PDF editor stores marker comments inside the drawing's objects array."""
+    if not isinstance(drawing_data, dict) or not isinstance(drawing_data.get("objects"), list):
+        return []
+    return [
+        obj["text"].strip()
+        for obj in drawing_data["objects"]
+        if isinstance(obj, dict) and obj.get("type") in ("comment_highlight", "comment", "text")
+        and isinstance(obj.get("text"), str) and obj["text"].strip()
+    ]
+
+
 def normalize_pdf_drawing_data(drawing_data):
     if not isinstance(drawing_data, dict):
         return None
@@ -1932,7 +2013,7 @@ def restore_keeper_from_merge_backup(supabase, user_id, backup):
     paper_id = backup.get("keeper_paper_id")
 
     if item_id:
-        ensure_user_owns_item(supabase, user_id, item_id)
+        item = read_item(supabase, user_id, item_id)
         update_fields = build_item_merge_update(snapshot, {})
         for view_field, item_field in {
             "title": "title",
@@ -1948,13 +2029,7 @@ def restore_keeper_from_merge_backup(supabase, user_id, backup):
             "notes": "abstract_note",
         }.items():
             update_fields[item_field] = snapshot.get(view_field)
-        (
-            supabase.table("items")
-            .update(update_fields)
-            .eq("id", item_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
+        write_item(supabase, item, update_fields, source="統合履歴から復元")
         return {"restored_table": "items", "restored_id": item_id}
 
     if not paper_id:
@@ -2626,10 +2701,13 @@ def parse_bibtex_entries(text):
             value = field_match.group(2) if field_match.group(2) is not None else field_match.group(3)
             fields[name] = re.sub(r"\s+", " ", value or "").strip()
         if fields:
+            names = [name.strip() for name in re.split(r"\s+and\s+", fields.get("author", ""), flags=re.I)
+                     if name.strip()]
             entries.append(
                 {
                     "title": fields.get("title", ""),
-                    "authors": ", ".join(normalize_bibtex_authors(fields.get("author", ""))),
+                    "authors": ("; " if any("," in name for name in names) else ", ").join(names),
+                    "import_author_names": names,
                     "journal": fields.get("journal") or fields.get("booktitle", ""),
                     "year": fields.get("year") or 0,
                     "doi": normalize_bibtex_doi(fields.get("doi", "")),
@@ -2683,11 +2761,12 @@ def parse_ris_entries(text):
         elif tag == "UR":
             current["url"] = value
         elif tag == "ER":
-            current["authors"] = ", ".join(authors)
+            current["authors"] = ("; " if any("," in name for name in authors) else ", ").join(authors)
             entries.append(
                 {
                     "title": current.get("title", ""),
                     "authors": current.get("authors", ""),
+                    "import_author_names": authors,
                     "journal": current.get("journal", ""),
                     "year": current.get("year") or 0,
                     "doi": current.get("doi", ""),
@@ -3123,31 +3202,17 @@ def get_tag_map_for_papers(supabase, papers_or_ids):
         ]
         item_ids = []
 
-    paper_tag_result = None
-    if paper_ids:
+    def links(table, field, ids):
         try:
-            paper_tag_result = (
-                supabase.table("paper_tags")
-                .select("paper_id, tag_id")
-                .in_("paper_id", paper_ids)
-                .execute()
-            )
+            return list(_related_rows(
+                supabase, table, f"{field},tag_id", field, ids, order_by=(field, "tag_id"),
+            ))
         except APIError:
-            return {}
-    item_tag_result = None
-    if item_ids:
-        try:
-            item_tag_result = (
-                supabase.table("item_tags")
-                .select("item_id, tag_id")
-                .in_("item_id", item_ids)
-                .execute()
-            )
-        except APIError:
-            return {}
+            # The legacy paper_tags relation may be unavailable for normalized items.
+            return []
 
-    paper_tags = paper_tag_result.data if paper_tag_result else []
-    item_tags = item_tag_result.data if item_tag_result else []
+    paper_tags = links("paper_tags", "paper_id", paper_ids)
+    item_tags = links("item_tags", "item_id", item_ids)
     if not paper_tags and not item_tags:
         return {}
 
@@ -3165,10 +3230,10 @@ def get_tag_map_for_papers(supabase, papers_or_ids):
         return {}
 
     try:
-        tag_result = supabase.table("tags").select("id, name").in_("id", tag_ids).execute()
+        tags = _related_rows(supabase, "tags", "id,name", "id", tag_ids, order_by=("id",))
+        tag_name_map = {str(row["id"]): row["name"] for row in tags}
     except APIError:
         return {}
-    tag_name_map = {str(row["id"]): row["name"] for row in (tag_result.data or [])}
 
     tag_map = {paper_id: [] for paper_id in paper_ids}
     for row in paper_tags:
@@ -3184,23 +3249,9 @@ def get_tag_map_for_papers(supabase, papers_or_ids):
 
 
 def update_item_display_order(supabase, user_id, item_id, display_order):
-    item_result = (
-        supabase.table("items")
-        .select("extra")
-        .eq("id", item_id)
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
-    extra = (item_result.data or [{}])[0].get("extra") or {}
-    extra["legacy_display_order"] = str(display_order)
-    (
-        supabase.table("items")
-        .update({"extra": extra})
-        .eq("id", item_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
+    item = read_item(supabase, user_id, item_id)
+    extra = {**(item.get("extra") or {}), "legacy_display_order": str(display_order)}
+    write_item(supabase, item, {"extra": extra})
 
 
 def move_paper(supabase, user_id, paper_id, display_order, direction, item_id=None):
@@ -3303,18 +3354,10 @@ def update_reading_status(supabase, user_id, paper, status):
         raise ValueError("読書ステータスが不正です。")
     item_id = normalize_json_value(paper.get("item_id"))
     if item_id:
-        current = (
-            supabase.table("items").select("extra, updated_at")
-            .eq("id", item_id).eq("user_id", user_id).limit(1).execute()
-        ).data
-        if not current:
-            raise RuntimeError("対象文献を確認できません。")
-        extra = {**(current[0].get("extra") or {}), "legacy_status": status}
-        result = (
-            supabase.table("items").update({"extra": extra})
-            .eq("id", item_id).eq("user_id", user_id)
-            .eq("updated_at", current[0]["updated_at"]).execute()
-        )
+        item = read_item(supabase, user_id, item_id, expected_version=paper.get("updated_at"))
+        extra = {**(item.get("extra") or {}), "legacy_status": status}
+        write_item(supabase, item, {"extra": extra})
+        return
     else:
         result = (
             supabase.table("papers").update({"status": status})
@@ -3322,6 +3365,32 @@ def update_reading_status(supabase, user_id, paper, status):
         )
     if not result.data:
         raise RuntimeError("文献が変更されたため更新できません。")
+
+
+def fill_publication_gaps(supabase, user_id, paper, candidate, *, include_doi):
+    """A suggestion is only valid for the reviewed item version and its empty fields."""
+    if not paper.get("updated_at") or not paper.get("item_id"):
+        return False
+    item = read_item(supabase, user_id, paper["item_id"], expected_version=paper["updated_at"])
+    doi = normalize_doi(candidate.get("doi"))
+    if not doi:
+        return False
+    fields = {}
+    if include_doi:
+        if normalize_doi(item.get("doi")) or find_existing_user_paper_by_doi(supabase, user_id, doi):
+            return False
+        fields["doi"] = doi
+    elif normalize_doi(item.get("doi")).casefold() != doi.casefold():
+        return False
+    for field in ("volume", "issue", "pages", "publisher"):
+        normalize = normalize_publication_pages if field == "pages" else normalize_text_db_value
+        value = normalize(candidate.get(field)).strip()
+        if value and not normalize(item.get(field)).strip():
+            fields[field] = value
+    if not fields:
+        return False
+    write_item(supabase, item, fields, source="DOI取得" if include_doi else "メタデータ補完")
+    return True
 
 
 def update_paper_details(
@@ -3341,28 +3410,23 @@ def update_paper_details(
     authors=None,
     journal=None,
     year=None,
+    *,
+    expected_version=None,
+    source="編集",
 ):
     metadata_edits = normalize_paper_metadata_edit(title, authors, journal, year)
     doi_provided = doi is not None
     url_provided = url is not None
     status = normalize_text_db_value(status)
+    if status == TRASH_STATUS:
+        raise ValueError("このステータスは指定できません。")
     notes = normalize_text_db_value(notes)
     doi = normalize_optional_db_value(doi) if doi_provided else None
     url = normalize_optional_db_value(url) if url_provided else None
 
     if item_id:
-        item_result = (
-            supabase.table("items")
-            .select("extra")
-            .eq("id", item_id)
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-        if metadata_edits and not item_result.data:
-            raise RuntimeError("Item ownership could not be confirmed.")
-        extra = (item_result.data or [{}])[0].get("extra") or {}
-        extra["legacy_status"] = status
+        item = read_item(supabase, user_id, item_id, expected_version=expected_version)
+        extra = {**(item.get("extra") or {}), "legacy_status": status}
         fields = {"abstract_note": notes, "extra": extra}
         for field, value in metadata_edits.items():
             if field != "authors":
@@ -3371,65 +3435,15 @@ def update_paper_details(
             fields["doi"] = doi
         if url_provided:
             fields["url"] = url
-        metadata_fields = {
-            "volume": volume,
-            "issue": issue,
-            "pages": pages,
-            "publisher": publisher,
-        }
-        for field, value in metadata_fields.items():
+        for field, value in (("volume", volume), ("issue", issue), ("pages", pages), ("publisher", publisher)):
             if value is not None:
                 if field == "pages":
                     value = normalize_publication_pages(value)
                 fields[field] = normalize_optional_db_value(value)
-        try:
-            (
-                supabase.table("items")
-                .update(fields)
-                .eq("id", item_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
-        except APIError as error:
-            if not is_missing_metadata_column_error(error):
-                raise
-            for field in ITEM_METADATA_COLUMNS:
-                fields.pop(field, None)
-            (
-                supabase.table("items")
-                .update(fields)
-                .eq("id", item_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
+        author_rows = None
         if "authors" in metadata_edits:
-            names = [name.strip() for name in metadata_edits["authors"].split(",") if name.strip()]
-            # Upsert the complete author list before pruning surplus rows; keep editors and other roles.
-            if names:
-                author_rows = [
-                    {
-                        "item_id": item_id,
-                        "creator_type": "author",
-                        "literal_name": name,
-                        "first_name": None,
-                        "last_name": None,
-                        "position": position,
-                    }
-                    for position, name in enumerate(names, start=1)
-                ]
-                (
-                    supabase.table("creators")
-                    .upsert(author_rows, on_conflict="item_id,creator_type,position")
-                    .execute()
-                )
-            (
-                supabase.table("creators")
-                .delete()
-                .eq("item_id", item_id)
-                .eq("creator_type", "author")
-                .gt("position", len(names))
-                .execute()
-            )
+            author_rows = author_rows_for_input(authors)
+        write_item(supabase, item, fields, authors=author_rows, source=source)
         return
 
     fields = {"status": status, "notes": notes}
@@ -3540,80 +3554,16 @@ class CitedPaperError(ValueError):
     pass
 
 
-def delete_paper(supabase, user_id, row, delete_files=True):
+def delete_paper(supabase, user_id, row):
+    """Move a paper to Trash without touching its attachments, annotations or links."""
     if not user_id or not row.get("id"):
         raise ValueError("削除対象を確認できません。")
     if paper_has_document_citation_refs(supabase, user_id, get_paper_reference_ids(row)):
         raise CitedPaperError("Word引用で使われている文献は削除できません。先に引用を削除または統合してください。")
-    if is_item_backed_paper(row):
-        return delete_item_backed_paper(supabase, user_id, row, delete_files=delete_files)
-
-    storage_errors = []
-    pdf_path = row.get("pdf_path")
-    supporting_path = row.get("supporting_path")
-
-    supabase.table("paper_tags").delete().eq("paper_id", row["id"]).execute()
-    supabase.table("collection_papers").delete().eq("paper_id", row["id"]).execute()
-    (
-        supabase.table("papers")
-        .delete()
-        .eq("id", row["id"])
-        .eq("user_id", user_id)
-        .execute()
-    )
-    remaining = (
-        supabase.table("papers")
-        .select("id")
-        .eq("id", row["id"])
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
-    if remaining.data:
-        raise RuntimeError("文献が削除されませんでした。権限またはRLSを確認してください。")
-
-    if delete_files:
-        for label, storage_path in (("PDF", pdf_path), ("補足資料", supporting_path)):
-            if not is_storage_path(storage_path):
-                continue
-            try:
-                delete_pdf_from_storage(supabase, storage_path)
-            except Exception as error:
-                storage_errors.append(f"{label}: {error}")
-
-    return {"storage_errors": storage_errors}
+    if not is_item_backed_paper(row):
+        raise LibraryConflict("旧形式の文献は安全に復元できないため削除を中止しました。")
+    change_trash_state(supabase, user_id, row, restore=False)
 
 
-def delete_item_backed_paper(supabase, user_id, row, delete_files=True):
-    storage_errors = []
-    ensure_user_owns_item(supabase, user_id, row["item_id"])
-    storage_paths = fetch_item_storage_paths(supabase, user_id, row["item_id"])
-
-    supabase.table("item_tags").delete().eq("item_id", row["item_id"]).execute()
-    supabase.table("collection_items").delete().eq("item_id", row["item_id"]).execute()
-    (
-        supabase.table("items")
-        .delete()
-        .eq("id", row["item_id"])
-        .eq("user_id", user_id)
-        .execute()
-    )
-    remaining = (
-        supabase.table("items")
-        .select("id")
-        .eq("id", row["item_id"])
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
-    if remaining.data:
-        raise RuntimeError("文献が削除されませんでした。権限またはRLSを確認してください。")
-
-    if delete_files:
-        for storage_path in storage_paths:
-            try:
-                delete_pdf_from_storage(supabase, storage_path)
-            except Exception as error:
-                storage_errors.append(f"{storage_path}: {error}")
-
-    return {"storage_errors": storage_errors}
+def restore_trashed_paper(supabase, user_id, row):
+    change_trash_state(supabase, user_id, row, restore=True)

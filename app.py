@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import ipaddress
 import io
 import json
@@ -22,7 +23,7 @@ st.set_page_config(
     page_title="bunken",
     page_icon="📚",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 try:
@@ -56,13 +57,21 @@ import paper_utils as paper_utils_module  # noqa: E402
 # Refresh an older cached module when Streamlit hot-reloads this release.
 if any(not hasattr(paper_utils_module, name) for name in (
     "normalize_paper_metadata_edit", "normalize_publication_pages", "attach_author_lists",
-    "CitedPaperError", "update_reading_status",
+    "CitedPaperError", "update_reading_status", "fetch_trashed_papers", "fill_publication_gaps",
+    "author_rows_for_input", "drawing_comments",
 )):
     import importlib
 
     importlib.reload(paper_utils_module)
 
 from bibliography_ui import render_bibliography_review  # noqa: E402
+from library_collections import CollectionTree, load_memberships, scoped_papers, visible_counts  # noqa: E402
+from library_protection import LibraryConflict, TRASH_STATUS, read_item  # noqa: E402
+from library_protection_ui import render_history, render_trash  # noqa: E402
+from library_quality import (  # noqa: E402
+    apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
+)
+from library_search import clear_library_search, render_library_search  # noqa: E402
 
 from paper_utils import (  # noqa: E402
     READING_STATUSES,
@@ -77,18 +86,13 @@ from paper_utils import (  # noqa: E402
     delete_pdf_annotation,
     delete_pdf_from_storage,
     delete_user_document,
-    export_to_bibtex_text,
-    export_to_ris_text,
-    export_to_word_bytes,
     extract_doi_from_pdf_bytes,
     extract_pdf_summary_sections,
     extract_text_from_pdf_bytes,
     extract_title_from_pdf_bytes,
-    fetch_collection_counts,
     fetch_pdf_annotations,
     fetch_document_citations,
     fetch_paper_collection_ids,
-    fetch_papers_for_collection,
     find_existing_user_paper_by_doi,
     describe_duplicate_group,
     fetch_user_papers,
@@ -219,28 +223,83 @@ def apply_app_shell_styles():
             background: var(--bunken-bg);
             color: var(--bunken-text);
         }
-        .block-container {
+        .stMain .block-container {
             max-width: 1480px;
-            padding-top: 1.1rem;
+            padding: 4rem 1.6rem 2rem;
             padding-bottom: 2rem;
         }
         section[data-testid="stSidebar"] {
             background: #ffffff;
             border-right: 1px solid var(--bunken-border);
         }
-        h1, h2, h3 {
+        .stApp h1, .stApp h2, .stApp h3 {
             letter-spacing: 0;
+            overflow-wrap: anywhere;
         }
-        h1 {
+        .stApp h1 {
             font-size: 1.55rem;
-            margin-bottom: 0.8rem;
+            color: var(--bunken-accent);
+            margin: 0;
         }
-        h2 {
+        .stApp h2 {
             font-size: 1.25rem;
             margin-top: 0.25rem;
         }
-        h3 {
-            font-size: 1.05rem;
+        .stApp h3 {
+            font-size: 1.1rem;
+            padding-block: 0.4rem;
+            line-height: 1.4;
+        }
+        .st-key-library_filters, .st-key-library_toolbar {
+            row-gap: 0.5rem;
+        }
+        .st-key-list_pane_section [data-baseweb="tab"] {
+            padding-inline: 0.25rem;
+        }
+        .st-key-list_pane_section [data-baseweb="tab-list"] {
+            gap: 0.12rem;
+        }
+        .st-key-list_pane_section [data-baseweb="tab"] p {
+            font-size: 0.82rem;
+        }
+        .st-key-library_toolbar button[aria-pressed="true"] {
+            color: var(--bunken-accent);
+            border-color: var(--bunken-accent);
+            background: var(--bunken-accent-soft);
+        }
+        [class*="st-key-libcard_"] {
+            position: relative;
+        }
+        [class*="st-key-libcard_"] [data-testid="stElementContainer"]:has(button) {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            height: 100%;
+            width: 100%;
+        }
+        [class*="st-key-libcard_"] [data-testid="stButton"],
+        [class*="st-key-libcard_"] [data-testid="stButton"] > button {
+            width: 100%;
+            height: 100%;
+        }
+        .stApp [class*="st-key-libcard_"] [data-testid="stButton"] > button {
+            background: transparent;
+            border-color: transparent;
+        }
+        [class*="st-key-libcard_"] button p {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            clip-path: inset(50%);
+            overflow: hidden;
+        }
+        .stApp [class*="st-key-libcard_"] [data-testid="stButton"] > button:is(:hover, :focus-visible) {
+            border-color: var(--bunken-accent);
+            outline: 1px solid var(--bunken-accent);
+        }
+        .stApp [class*="st-key-list_pane_bulk_select_"] [data-testid="stButton"] > button {
+            min-height: 1.7rem;
+            padding: 0.18rem 0.5rem;
         }
         div[data-testid="stVerticalBlockBorderWrapper"] {
             border-color: var(--bunken-border);
@@ -295,19 +354,12 @@ def apply_app_shell_styles():
             font-size: 0.82rem;
             line-height: 1.45;
         }
-        .bunken-toolbar {
-            border: 1px solid var(--bunken-border);
-            background: var(--bunken-surface);
-            border-radius: 8px;
-            padding: 0.7rem 0.85rem;
-            margin: 0.6rem 0 0.75rem 0;
-        }
         .bunken-list-card {
             border: 1px solid var(--bunken-border);
             background: var(--bunken-surface);
             border-radius: 8px;
             padding: 0.65rem 0.75rem;
-            margin-bottom: 0.45rem;
+            overflow-wrap: anywhere;
         }
         .bunken-list-card-selected {
             border-color: #80c9bd;
@@ -368,12 +420,18 @@ def apply_app_shell_styles():
             line-height: 1.5;
         }
         @media (max-width: 900px) {
-            .block-container {
+            .stMain .block-container {
                 padding-left: 0.75rem;
                 padding-right: 0.75rem;
             }
-            .bunken-toolbar {
-                padding: 0.6rem;
+            [data-testid="stColumn"]:has(.st-key-list_pane_all_library) {
+                display: none;
+            }
+            .st-key-pane_records {
+                max-height: 45vh;
+            }
+            .st-key-list_pane_section [data-baseweb="tab-list"] {
+                gap: 0;
             }
         }
         </style>
@@ -481,30 +539,6 @@ def render_csl_style_selector(key, label="引用スタイル", default_style=Non
         return custom_style.strip() or "apa", custom_style.strip() or "apa"
     return selected_label, CSL_STYLE_OPTIONS[selected_label]
 
-
-def normalize_author_list_compat(authors):
-    helper = getattr(paper_utils_module, "normalize_author_list", None)
-    if helper:
-        return helper(authors)
-    names = []
-    for raw_name in re.split(r"\s+and\s+|;|\|", authors or ""):
-        text = re.sub(r"\s+", " ", raw_name or "").strip()
-        if not text:
-            continue
-        if "," in text:
-            family, given = [part.strip() for part in text.split(",", maxsplit=1)]
-            names.append(f"{family}, {given}" if given else family)
-        else:
-            parts = text.split()
-            names.append(f"{parts[-1]}, {' '.join(parts[:-1])}" if len(parts) >= 2 else text)
-    return ", ".join(names)
-
-
-def normalize_journal_title_compat(journal):
-    helper = getattr(paper_utils_module, "normalize_journal_title", None)
-    if helper:
-        return helper(journal)
-    return re.sub(r"\s+", " ", journal or "").strip()
 
 
 def update_document_citation_compat(
@@ -794,74 +828,75 @@ def get_paper_usage_entries(citation_usage_map, paper):
 
 def get_citation_usage_map_for_display(user_id, papers):
     try:
-        return get_document_citation_usage_map(supabase, user_id, papers)
+        refs = tuple(str(ref) for row in papers for ref in paper_utils_module.get_paper_reference_ids(row))
+        return get_citation_usage_map_for_refs_cached(user_id, refs)
     except Exception:
         logger.exception("Failed to fetch document citation usage")
         st.warning("Word引用情報の取得に失敗しました。文献一覧は表示します。")
         return {}
 
 
-@st.cache_data(ttl=45, show_spinner=False)
+@st.cache_data(ttl=45, scope="session", show_spinner=False)
 def fetch_list_records_cached(user_id):
     return fetch_user_papers(supabase, user_id).data or []
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=60, scope="session", show_spinner=False)
 def fetch_collections_cached(user_id):
     return fetch_user_collections(supabase, user_id).data or []
 
 
-@st.cache_data(ttl=45, show_spinner=False)
-def fetch_collection_papers_cached(user_id, collection_id):
-    return fetch_papers_for_collection(
-        supabase,
-        user_id,
-        collection_id,
-        columns="*",
+@st.cache_data(ttl=45, scope="session", show_spinner=False)
+def fetch_memberships_cached(user_id, collection_ids):
+    return load_memberships(supabase, collection_ids)
+
+
+@st.cache_data(ttl=45, scope="session", show_spinner=False)
+def fetch_tag_map_cached(user_id, references):
+    return get_tag_map_for_papers(supabase, [{"id": key, "item_id": item} for key, item in references])
+
+
+@st.cache_data(ttl=300, scope="session", max_entries=300, show_spinner=False)
+def attachment_link(user_id, path):
+    if not has_attachment_path(path):
+        return None
+    try:
+        return create_pdf_signed_url(supabase, path, 3600)
+    except Exception as error:
+        # The storage exception may include a signed URL.
+        logger.warning("Attachment link unavailable: %s", type(error).__name__)
+        return None
+
+
+def show_attachment_state(paper, signed_url, supporting_url):
+    labels = [
+        label if link else label + "（リンク取得失敗）"
+        for label, field, link in (("PDF", "pdf_path", signed_url), ("資料", "supporting_path", supporting_url))
+        if has_attachment_path(paper.get(field))
+    ]
+    if labels:
+        st.caption("添付: " + " / ".join(labels))
+
+
+@st.cache_data(ttl=45, scope="session", show_spinner=False)
+def get_citation_usage_map_for_refs_cached(user_id, reference_ids):
+    return get_document_citation_usage_map(
+        supabase, user_id, [{"id": reference_id} for reference_id in reference_ids],
     )
 
 
-@st.cache_data(ttl=45, show_spinner=False)
-def fetch_collection_counts_cached(collection_ids):
-    return fetch_collection_counts(supabase, list(collection_ids))
-
-
-@st.cache_data(ttl=45, show_spinner=False)
-def get_citation_usage_map_for_refs_cached(user_id, reference_ids):
-    reference_texts = {str(reference_id) for reference_id in reference_ids if reference_id}
-    usage_map = {reference_id: [] for reference_id in reference_texts}
-    if not reference_texts:
-        return usage_map
-
-    documents_result = fetch_user_documents(supabase, user_id)
-    for document in documents_result.data or []:
-        citations_result = fetch_document_citations(supabase, document["id"])
-        for citation in citations_result.data or []:
-            for item in citation.get("citation_items") or []:
-                if not isinstance(item, dict):
-                    continue
-                paper_id = str(item.get("paperId") or "")
-                if paper_id not in reference_texts:
-                    continue
-                usage_map.setdefault(paper_id, []).append(
-                    {
-                        "document_title": document.get("title") or "無題",
-                        "citation_text": citation.get("rendered_text") or "",
-                        "context_text": citation.get("context_text") or "",
-                        "reference_number": item.get("referenceNumber"),
-                        "locator": item.get("locator"),
-                        "updated_at": citation.get("updated_at") or "",
-                    }
-                )
-    return usage_map
-
-
 def clear_library_caches():
+    clear_library_search()
+    for key in ("missing_doi_candidates", "doi_metadata_candidates"):
+        st.session_state.pop(key, None)
     fetch_list_records_cached.clear()
     fetch_collections_cached.clear()
-    fetch_collection_papers_cached.clear()
-    fetch_collection_counts_cached.clear()
+    fetch_memberships_cached.clear()
+    fetch_tag_map_cached.clear()
+    attachment_link.clear()
     get_citation_usage_map_for_refs_cached.clear()
+    render_pdf_page_png.clear()
+    fetch_preview_pdf.clear()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -887,7 +922,9 @@ def get_chrome_extension_zip_version(extension_zip: bytes) -> str:
 
 
 def render_chrome_extension_download_sidebar():
-    with st.sidebar.expander("Chrome拡張"):
+    with st.sidebar.expander("Chrome拡張", key="extension_package", on_change="rerun") as downloads:
+        if not downloads.open:
+            return
         st.caption("論文ページからbunkenへ直接保存する拡張機能です。")
         try:
             extension_zip = build_chrome_extension_zip()
@@ -923,6 +960,35 @@ def set_list_filters(collection_label=None, tag_label=None, smart_filter=None):
 
 def open_list_paper(record_id):
     st.session_state["list_selected_paper_id"] = str(record_id)
+
+
+def change_pane_status(user_id, record, key):
+    try:
+        paper_utils_module.update_reading_status(supabase, user_id, record, st.session_state[key])
+    except Exception:
+        logger.exception("Failed to change reading status")
+        st.session_state.pop(key, None)
+        st.session_state["post_action_warning"] = "読書状態を更新できませんでした。文献をご確認ください。"
+    clear_library_caches()
+
+
+def open_library_detail(record_id, *, edit=False):
+    st.session_state.update({
+        "active_menu": "詳細", "detail_selected_paper_id": str(record_id),
+        "detail_keyword": "", "detail_status_filter": "", "detail_attachment_filter": "",
+        "detail_collection_filter": "すべて", "detail_section": "編集" if edit else "概要",
+        "requested_detail": str(record_id),
+    })
+    st.rerun()
+
+
+def open_library_pdf(record_id, page_number):
+    st.session_state.update({
+        "active_menu": "PDF読書", "pdf_reading_selected_paper_id": str(record_id),
+        "pdf_reading_status_filter": "すべて", f"pdf_reading_pdf_page_{record_id}": page_number,
+        f"pdf_reading_pdf_embed_{record_id}": True, "requested_pdf": str(record_id),
+    })
+    st.rerun()
 
 
 def toggle_bulk_selection(record_id):
@@ -1101,18 +1167,8 @@ def append_annotation_to_citation_note(paper, user_id, annotation):
         next_status = "引用予定"
 
     update_paper_details(
-        supabase,
-        user_id,
-        row_dict["id"],
-        next_status,
-        next_notes,
-        normalize_url(row_dict.get("url")) or None,
-        item_id=clean_optional_id(row_dict.get("item_id")),
-        doi=normalize_doi(row_dict.get("doi")),
-        volume=row_dict.get("volume") or "",
-        issue=row_dict.get("issue") or "",
-        pages=row_dict.get("pages") or "",
-        publisher=row_dict.get("publisher") or "",
+        supabase, user_id, row_dict["id"], next_status, next_notes,
+        item_id=clean_optional_id(row_dict.get("item_id")), expected_version=row_dict.get("updated_at"),
     )
     clear_library_caches()
 
@@ -1171,6 +1227,7 @@ def filter_annotations_by_keyword(annotations, keyword, annotation_type=""):
                 annotation.get("note"),
                 annotation.get("annotation_type"),
                 annotation.get("page_number"),
+                *paper_utils_module.drawing_comments(annotation.get("drawing_data")),
             )
         ).casefold()
         if query in haystack:
@@ -1178,7 +1235,15 @@ def filter_annotations_by_keyword(annotations, keyword, annotation_type=""):
     return filtered
 
 
-def render_pdf_annotation_summary(paper, user_id, key_prefix="paper", page_state_key=None):
+def render_marker_comments(paper, user_id, annotation, key_prefix):
+    for index, comment in enumerate(paper_utils_module.drawing_comments(annotation.get("drawing_data"))):
+        st.text(comment)
+        render_annotation_to_citation_button(
+            paper, user_id, {**annotation, "note": comment}, f"{key_prefix}_marker_{index}",
+        )
+
+
+def render_pdf_annotation_summary(paper, user_id, key_prefix="paper"):
     paper_id = str(paper.get("id"))
     try:
         annotations = fetch_pdf_annotations(supabase, user_id, paper_id)
@@ -1233,26 +1298,23 @@ def render_pdf_annotation_summary(paper, user_id, key_prefix="paper", page_state
                 st.write(annotation["selected_text"])
             if annotation.get("note"):
                 st.caption(f"メモ: {annotation['note']}")
-            if page_state_key and st.button(
+            if has_attachment_path(paper.get("pdf_path")) and st.button(
                 "このページへ移動",
                 key=f"{key_prefix}_summary_go_page_{annotation['id']}",
                 use_container_width=True,
             ):
-                st.session_state[page_state_key] = int(annotation.get("page_number") or 1)
-                st.rerun()
-            render_annotation_to_citation_button(
-                paper,
-                user_id,
-                annotation,
-                f"{key_prefix}_summary",
-            )
+                open_library_pdf(paper["id"], int(annotation.get("page_number") or 1))
+            if annotation.get("annotation_type") == "drawing":
+                render_marker_comments(paper, user_id, annotation, key_prefix)
+            else:
+                render_annotation_to_citation_button(paper, user_id, annotation, f"{key_prefix}_summary")
             st.divider()
 
 
 def render_paper_summary(paper, tag_map=None, show_id=False, citation_usage_map=None):
     paper_url = normalize_url(paper.get("url"))
-    signed_url = create_pdf_signed_url(supabase, paper.get("pdf_path"), 3600)
-    supporting_url = create_pdf_signed_url(supabase, paper.get("supporting_path"), 3600)
+    signed_url = attachment_link(get_current_user_id(), paper.get("pdf_path"))
+    supporting_url = attachment_link(get_current_user_id(), paper.get("supporting_path"))
 
     ref_no = paper.get("ref_no")
     heading_prefix = f"[{ref_no}] " if ref_no else ""
@@ -1301,13 +1363,7 @@ def render_paper_summary(paper, tag_map=None, show_id=False, citation_usage_map=
             st.write("引用予定メモ:")
             render_multiline_text(notes_parts["citation"])
 
-    attachments = []
-    if signed_url:
-        attachments.append("PDF")
-    if supporting_url:
-        attachments.append("資料")
-    if attachments:
-        st.caption("添付: " + " / ".join(attachments))
+    show_attachment_state(paper, signed_url, supporting_url)
 
     if tag_map:
         tags_list = get_paper_tag_list(tag_map, paper)
@@ -1335,28 +1391,35 @@ def render_paper_summary(paper, tag_map=None, show_id=False, citation_usage_map=
                 if details:
                     st.caption(" / ".join(details))
 
-    actions = st.columns(3)
-    with actions[0]:
+    with st.container(horizontal=True, gap="small"):
         if signed_url:
-            st.link_button("📄 PDF", signed_url)
-    with actions[1]:
+            st.link_button("PDF", signed_url, key=f"summary_pdf_{paper['id']}", icon=":material/picture_as_pdf:")
         if supporting_url:
-            st.link_button("資料", supporting_url)
-    with actions[2]:
+            st.link_button("資料", supporting_url, key=f"summary_support_{paper['id']}")
         if paper_url:
-            st.link_button("Webページ", paper_url)
+            st.link_button("Webページ", paper_url, key=f"summary_web_{paper['id']}")
 
 
-def build_collection_label_maps(collections):
-    collection_label_by_id = {
-        collection["id"]: f"{collection.get('name') or '無題'} [{collection['id'][:8]}]"
-        for collection in collections
-    }
-    collection_id_by_label = {
-        collection_label_by_id[collection["id"]]: collection["id"]
-        for collection in collections
-    }
-    return collection_label_by_id, collection_id_by_label
+def library_folders(user_id):
+    try:
+        tree = CollectionTree(fetch_collections_cached(user_id))
+        links = fetch_memberships_cached(user_id, tuple(tree.rows))
+    except Exception:
+        logger.exception("Failed to load collection tree")
+        stop_collection_load()
+    return tree, links
+
+
+def collection_scope(tree, links, papers, label, key):
+    if label == "すべて":
+        return papers
+    folder_id = next((k for k, path in tree.paths.items() if path == label), None)
+    if folder_id is None:
+        stop_collection_load()
+    recursive = bool(tree.children[folder_id]) and st.checkbox(
+        "子コレクションを含める", key=f"{key}_recursive_{folder_id}"
+    )
+    return scoped_papers(papers, tree.members(folder_id, links, recursive=recursive))
 
 
 def render_paper_edit_form(
@@ -1368,6 +1431,8 @@ def render_paper_edit_form(
     key_prefix="paper",
 ):
     row_dict = dict(paper)
+    if row_dict.get("updated_at"):
+        key_prefix = f"{key_prefix}_{row_dict['updated_at']}"
     item_id = clean_optional_id(row_dict.get("item_id"))
     pdf_path = row_dict.get("pdf_path")
     supporting_path = row_dict.get("supporting_path")
@@ -1382,9 +1447,16 @@ def render_paper_edit_form(
         height=100,
         key=f"{key_prefix}_title_{row_dict['id']}",
     )
+    structured = row_dict.get("author_list")
+    if not isinstance(structured, list):
+        structured = []
+    authors_text = (
+        "\n".join(paper_utils_module.normalize_text_db_value(author) for author in structured)
+        if structured else paper_utils_module.normalize_text_db_value(row_dict.get("authors"))
+    )
     edit_authors = st.text_area(
-        "著者（カンマ区切り）",
-        value=paper_utils_module.normalize_text_db_value(row_dict.get("authors")),
+        "著者（1人1行・姓, 名）" if structured else "著者（カンマ区切り）",
+        value=authors_text,
         height=80,
         key=f"{key_prefix}_authors_{row_dict['id']}",
     )
@@ -1495,6 +1567,10 @@ def render_paper_edit_form(
             return
         metadata_changes = {}
         for field, value in metadata_edits.items():
+            if field == "authors" and structured:
+                if value != authors_text.strip():
+                    metadata_changes["authors"] = value.splitlines()
+                continue
             current = (
                 paper_utils_module.normalize_optional_db_value(row_dict.get(field))
                 if field == "year"
@@ -1517,8 +1593,8 @@ def render_paper_edit_form(
                 if new_supporting_file
                 else None
             )
-            normalized_edit_url = normalize_url(edit_url) or None
-            current_url = normalize_url(row_dict.get("url")) or None
+            normalized_edit_url = normalize_url(edit_url) or ""
+            current_url = normalize_url(row_dict.get("url")) or ""
             normalized_edit_doi = normalize_doi(edit_doi)
             current_doi = normalize_doi(row_dict.get("doi"))
             if (
@@ -1545,6 +1621,7 @@ def render_paper_edit_form(
                     issue=edit_issue,
                     pages=edit_pages,
                     publisher=edit_publisher,
+                    expected_version=row_dict.get("updated_at"),
                     **metadata_changes,
                 )
             if new_pdf_path or new_supporting_path:
@@ -1579,6 +1656,9 @@ def render_paper_edit_form(
             clear_library_caches()
             st.session_state["post_action_success"] = "文献情報を保存しました。"
             st.rerun()
+        except paper_utils_module.LibraryConflict as error:
+            clear_library_caches()
+            st.warning(str(error))
         except Exception:
             logger.exception("Failed to update paper")
             st.error("保存できませんでした。入力内容を確認して、もう一度お試しください。")
@@ -1590,36 +1670,29 @@ def render_paper_delete_control(paper, user_id, key_prefix="paper"):
     if not paper_id:
         return
 
-    with st.expander("危険な操作: 文献削除"):
-        st.warning("この操作は文献、タグ、コレクション所属、添付ファイルを削除します。")
-        st.caption("削除する場合は「削除」と入力してください。Word引用で使われている文献は削除できません。")
+    render_history(supabase, user_id, row_dict, clear_library_caches, key_prefix=key_prefix)
+    with st.expander("ゴミ箱に移動", key=f"{key_prefix}_trash_{paper_id}", on_change="rerun"):
+        st.caption("PDF・注釈・タグは残り、ゴミ箱から復元できます。Word引用中の文献は移動できません。")
         confirm = st.text_input(
-            "確認",
+            "確認のため「削除」と入力",
             key=f"{key_prefix}_delete_confirm_{paper_id}",
         )
         if st.button(
-            "確認して削除",
+            "ゴミ箱に移動",
             key=f"{key_prefix}_delete_button_{paper_id}",
             disabled=confirm != "削除",
             use_container_width=True,
         ):
             try:
-                delete_result = delete_paper(supabase, user_id, row_dict)
+                delete_paper(supabase, user_id, row_dict)
                 clear_library_caches()
-                st.session_state["post_action_success"] = "文献を削除しました。"
-                if delete_result.get("storage_errors"):
-                    logger.warning(
-                        "Failed to delete storage files after paper deletion: %s",
-                        delete_result["storage_errors"],
-                    )
-                    st.session_state["post_action_warning"] = (
-                        "文献は削除しましたが、一部の添付ファイルが残っている可能性があります。"
-                    )
+                st.session_state["post_action_success"] = "文献をゴミ箱に移動しました。"
                 for key in ("list_selected_paper_id", "detail_selected_paper_id"):
                     if str(st.session_state.get(key, "")) == str(paper_id):
                         st.session_state.pop(key, None)
                 st.rerun()
-            except paper_utils_module.CitedPaperError as error:
+            except (paper_utils_module.CitedPaperError, LibraryConflict) as error:
+                clear_library_caches()
                 st.error(str(error))
             except Exception:
                 logger.exception("Failed to delete paper")
@@ -1651,7 +1724,7 @@ def render_paper_tag_editor(paper, user_id, tag_map, key_prefix="paper"):
             st.error("タグを保存できませんでした。入力内容を確認して、もう一度お試しください。")
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=900, max_entries=6, scope="session", show_spinner=False)
 def render_pdf_page_png(pdf_bytes, page_number, zoom_percent, quality_multiplier=2.4):
     if fitz is None:
         raise RuntimeError("PyMuPDF is not installed")
@@ -1774,43 +1847,43 @@ def render_pdf_page_navigation(page_state_key, page_number, page_count, key_pref
         return
 
     input_key = f"{page_state_key}_input"
-    if st.session_state.get(input_key) != int(page_number or 1):
-        st.session_state[input_key] = int(page_number or 1)
+    st.session_state[input_key] = int(page_number or 1)
 
     def set_page(next_page):
         safe_next_page = min(max(int(next_page or 1), 1), int(page_count))
         st.session_state[page_state_key] = safe_next_page
-        st.rerun()
+
+    def on_page_input():
+        set_page(st.session_state[input_key])
 
     previous_col, page_col, next_col = st.columns([1, 2, 1])
     with previous_col:
-        if st.button(
+        st.button(
             "前のページ",
             key=f"{key_prefix}_pdf_previous_{paper_id}",
             disabled=page_number <= 1,
             use_container_width=True,
-        ):
-            set_page(page_number - 1)
+            on_click=set_page, args=(page_number - 1,),
+        )
     with page_col:
-        selected_page = st.number_input(
+        st.number_input(
             "PDFページ",
             min_value=1,
             max_value=int(page_count),
             step=1,
             key=input_key,
             label_visibility="collapsed",
+            on_change=on_page_input,
         )
-        if int(selected_page or 1) != int(page_number or 1):
-            set_page(selected_page)
         st.caption(f"ページ {page_number} / {page_count}")
     with next_col:
-        if st.button(
+        st.button(
             "次のページ",
             key=f"{key_prefix}_pdf_next_{paper_id}",
             disabled=page_number >= page_count,
             use_container_width=True,
-        ):
-            set_page(page_number + 1)
+            on_click=set_page, args=(page_number + 1,),
+        )
 
 
 def render_paper_pdf_annotations(
@@ -1836,16 +1909,10 @@ def render_paper_pdf_annotations(
         for annotation in annotations
         if int(annotation.get("page_number") or 1) == int(page_number or 1)
     ]
-    st.markdown("#### PDF注釈")
+    type_labels = {label: key for key, label in PDF_ANNOTATION_TYPES.items()}
     st.caption(
-        f"このページ: {len(current_page_annotations)}件 / このPDF全体: {len(annotations)}件"
+        f"注釈：このページ {len(current_page_annotations)}件 / 全体 {len(annotations)}件"
     )
-    type_labels = {
-        value: key
-        for key, value in PDF_ANNOTATION_TYPES.items()
-        if value != "drawing"
-    }
-    st.caption("コメントはPDF上にラインを引くと右側に入力欄が表示されます。「操作なし」ではPDFをクリックしても変更されません。")
     render_pdf_drawing_editor(
         paper_id,
         user_id,
@@ -1914,6 +1981,7 @@ def render_paper_pdf_annotations(
                             ((annotation.get("drawing_data") or {}).get("objects") or [])
                         )
                         st.caption(f"PDF上の描画レイヤーです。描画要素: {object_count}件")
+                        render_marker_comments(paper, user_id, annotation, annotation_key_prefix)
                         drawing_action_col1, drawing_action_col2 = st.columns(2)
                         with drawing_action_col1:
                             if st.button(
@@ -1996,6 +2064,7 @@ def render_paper_pdf_annotations(
                                     edit_note,
                                     edit_color,
                                 )
+                                clear_library_search()
                                 st.success("注釈を保存しました。")
                                 st.rerun()
                             except Exception:
@@ -2009,6 +2078,7 @@ def render_paper_pdf_annotations(
                         ):
                             try:
                                 delete_pdf_annotation(supabase, user_id, annotation_id)
+                                clear_library_search()
                                 st.success("注釈を削除しました。")
                                 st.rerun()
                             except Exception:
@@ -2032,11 +2102,20 @@ def render_paper_pdf_annotations(
                             st.rerun()
 
 
+@st.cache_data(ttl=300, max_entries=1, scope="session", show_spinner=False)
+def fetch_preview_pdf(user_id, signed_url):
+    response = requests.get(signed_url, timeout=20)
+    response.raise_for_status()
+    return response.content
+
+
 def render_paper_pdf_preview(paper, key_prefix="paper", user_id=None):
-    signed_url = create_pdf_signed_url(supabase, paper.get("pdf_path"), 3600)
+    signed_url = attachment_link(user_id, paper.get("pdf_path"))
     if not signed_url:
-        st.caption("PDFは添付されていません。")
-        st.caption("編集タブからPDFを追加できます。")
+        if has_attachment_path(paper.get("pdf_path")):
+            st.warning("PDFのリンクを取得できませんでした。再読み込みしても開けない場合は、添付ファイルをご確認ください。")
+        else:
+            st.caption("PDFは添付されていません。編集タブから追加できます。")
         return
 
     page_key = f"{key_prefix}_pdf_page_{paper['id']}"
@@ -2056,57 +2135,36 @@ def render_paper_pdf_preview(paper, key_prefix="paper", user_id=None):
     if height_key not in st.session_state:
         st.session_state[height_key] = 760
 
-    control_col1, control_col2, control_col3, control_col4, control_col5 = st.columns(
-        [1, 1, 1, 1, 1.2]
-    )
-    with control_col1:
-        st.slider("拡大率", 60, 200, key=zoom_key)
-    with control_col2:
-        st.select_slider(
-            "画質倍率",
-            options=[1.2, 1.6, 2.0, 2.4, 3.0, 3.5],
-            key=quality_key,
-            format_func=lambda value: f"{value:.1f}倍",
-            help="高いほど文字が鮮明になりますが、ページの生成と表示に時間がかかります。",
-        )
-    with control_col3:
-        st.slider(
-            "表示サイズ",
-            45,
-            100,
-            step=5,
-            key=display_key,
-            format="%d%%",
-            help="画質を保ったまま、画面上のPDFだけを小さくします。60〜70%が1ページ表示の目安です。",
-        )
-    with control_col4:
-        st.slider("高さ", 420, 1100, key=height_key)
-    with control_col5:
-        show_embed = st.toggle("アプリ内表示", value=True, key=show_key)
-
     pdf_bytes = None
-    col1, col2 = st.columns([1, 1])
-    with col1:
-        st.link_button("PDFを開く", signed_url, use_container_width=True)
-    with col2:
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        with st.popover("表示設定", icon=":material/tune:"):
+            st.session_state.setdefault(show_key, True)
+            show_embed = st.toggle("アプリ内表示", key=show_key)
+            st.slider("表示サイズ", 45, 100, step=5, key=display_key, format="%d%%")
+            st.slider("拡大率", 60, 200, key=zoom_key, format="%d%%")
+            st.select_slider(
+                "画質倍率", options=[1.2, 1.6, 2.0, 2.4, 3.0, 3.5], key=quality_key,
+                format_func=lambda value: f"{value:.1f}倍",
+            )
+            if not user_id:
+                st.slider("高さ", 420, 1100, key=height_key)
+        st.link_button("PDFを開く", signed_url, icon=":material/open_in_new:")
         try:
-            response = requests.get(signed_url, timeout=20)
-            response.raise_for_status()
-            pdf_bytes = response.content
+            pdf_bytes = fetch_preview_pdf(user_id, signed_url)
         except requests.RequestException:
-            logger.exception("Failed to fetch PDF for download")
-            st.caption("PDFのダウンロードを準備できませんでした。PDFを開くボタンを使ってください。")
+            st.caption("PDFを取得できませんでした。「PDFを開く」をお試しください。")
         else:
             safe_title = re.sub(r"[^A-Za-z0-9._-]+", "-", paper.get("title") or "paper").strip("-")
             st.download_button(
-                "PDFをダウンロード",
-                data=pdf_bytes,
-                file_name=f"{safe_title or 'paper'}.pdf",
-                mime="application/pdf",
-                key=f"{key_prefix}_pdf_download_{paper['id']}",
-                use_container_width=True,
+                "ダウンロード", data=pdf_bytes, file_name=f"{safe_title or 'paper'}.pdf",
+                mime="application/pdf", key=f"{key_prefix}_pdf_download_{paper['id']}",
+                icon=":material/download:", on_click="ignore",
             )
-
+        if key_prefix == "pdf_reading":
+            with st.popover("読書情報・メモ", icon=":material/edit_note:", key="pdf_reader_notes",
+                            on_change="rerun") as panel:
+                if panel.open:
+                    render_reading_workflow(paper, user_id, key_prefix="pdf_reading_workflow")
     annotations_rendered = False
     if show_embed:
         if not pdf_bytes:
@@ -2144,9 +2202,7 @@ def render_paper_pdf_preview(paper, key_prefix="paper", user_id=None):
                         """,
                         height=int(st.session_state[height_key]) + 20,
                     )
-                st.caption(
-                    f"ページ {rendered_page} / {page_count}。Brave対策としてPDFを画像化して表示しています。"
-                )
+                st.caption(f"ページ {rendered_page} / {page_count}")
                 if user_id:
                     render_paper_pdf_annotations(
                         paper,
@@ -2261,27 +2317,18 @@ def render_gemini_summary_tool(row_dict, user_id, notes_parts, key_prefix):
                     ]
                     if part.strip()
                 )
-                update_paper_details(
-                    supabase,
-                    user_id,
-                    row_dict["id"],
-                    row_dict.get("status") or "読書中",
-                    combine_structured_notes(
-                        notes_parts["base"],
-                        next_reading,
-                        notes_parts["citation"],
-                    ),
-                    normalize_url(row_dict.get("url")) or None,
-                    item_id=clean_optional_id(row_dict.get("item_id")),
-                    doi=normalize_doi(row_dict.get("doi")),
-                    volume=row_dict.get("volume") or "",
-                    issue=row_dict.get("issue") or "",
-                    pages=row_dict.get("pages") or "",
-                    publisher=row_dict.get("publisher") or "",
-                )
-                clear_library_caches()
-                st.success("Gemini要約を読書メモに追記しました。")
-                st.rerun()
+                try:
+                    update_paper_details(
+                        supabase, user_id, row_dict["id"], row_dict.get("status") or "読書中",
+                        combine_structured_notes(notes_parts["base"], next_reading, notes_parts["citation"]),
+                        item_id=clean_optional_id(row_dict.get("item_id")), expected_version=row_dict.get("updated_at"),
+                    )
+                    clear_library_caches()
+                    st.session_state["post_action_success"] = "Gemini要約を読書メモに追記しました。"
+                    st.rerun()
+                except LibraryConflict as error:
+                    clear_library_caches()
+                    st.warning(str(error))
         with col2:
             st.download_button(
                 "要約をMarkdown保存",
@@ -2295,6 +2342,8 @@ def render_gemini_summary_tool(row_dict, user_id, notes_parts, key_prefix):
 
 def render_reading_workflow(paper, user_id, key_prefix="reading"):
     row_dict = dict(paper)
+    if row_dict.get("updated_at"):
+        key_prefix = f"{key_prefix}_{row_dict['updated_at']}"
     notes_parts = split_structured_notes(row_dict.get("notes"))
     current_status = row_dict.get("status")
     status_index = (
@@ -2315,22 +2364,13 @@ def render_reading_workflow(paper, user_id, key_prefix="reading"):
                     disabled=current_status == next_status,
                     use_container_width=True,
                 ):
-                    update_paper_details(
-                        supabase,
-                        user_id,
-                        row_dict["id"],
-                        next_status,
-                        row_dict.get("notes") or "",
-                        normalize_url(row_dict.get("url")) or None,
-                        item_id=clean_optional_id(row_dict.get("item_id")),
-                        doi=normalize_doi(row_dict.get("doi")),
-                        volume=row_dict.get("volume") or "",
-                        issue=row_dict.get("issue") or "",
-                        pages=row_dict.get("pages") or "",
-                        publisher=row_dict.get("publisher") or "",
-                    )
+                    try:
+                        paper_utils_module.update_reading_status(supabase, user_id, row_dict, next_status)
+                        st.session_state["post_action_success"] = f"ステータスを{next_status}にしました。"
+                    except Exception:
+                        logger.exception("Failed to change reading status")
+                        st.session_state["post_action_warning"] = "読書状態を更新できませんでした。"
                     clear_library_caches()
-                    st.success(f"ステータスを{next_status}にしました。")
                     st.rerun()
 
         edit_status = st.selectbox(
@@ -2371,23 +2411,21 @@ def render_reading_workflow(paper, user_id, key_prefix="reading"):
         key=f"{key_prefix}_save_{row_dict['id']}",
         use_container_width=True,
     ):
-        update_paper_details(
-            supabase,
-            user_id,
-            row_dict["id"],
-            edit_status,
-            combine_structured_notes(base_note, reading_note, citation_note),
-            normalize_url(row_dict.get("url")) or None,
-            item_id=clean_optional_id(row_dict.get("item_id")),
-            doi=normalize_doi(row_dict.get("doi")),
-            volume=row_dict.get("volume") or "",
-            issue=row_dict.get("issue") or "",
-            pages=row_dict.get("pages") or "",
-            publisher=row_dict.get("publisher") or "",
-        )
-        clear_library_caches()
-        st.success("読書メモを保存しました。")
-        st.rerun()
+        try:
+            update_paper_details(
+                supabase, user_id, row_dict["id"], edit_status,
+                combine_structured_notes(base_note, reading_note, citation_note),
+                item_id=clean_optional_id(row_dict.get("item_id")), expected_version=row_dict.get("updated_at"),
+            )
+            clear_library_caches()
+            st.session_state["post_action_success"] = "読書メモを保存しました。"
+            st.rerun()
+        except LibraryConflict as error:
+            clear_library_caches()
+            st.warning(str(error))
+        except Exception:
+            logger.exception("Failed to save reading notes")
+            st.error("読書メモを保存できませんでした。")
 
 
 def format_duplicate_option_label(paper):
@@ -2558,6 +2596,40 @@ def fetch_crossref_candidate_by_title(title, year=None):
     return best
 
 
+def refresh_candidate_scope(key, records):
+    versions = {str(row["id"]): row.get("updated_at") for row in records}
+    if st.session_state.get(key + "_scope") != versions:
+        st.session_state.pop(key, None)
+        st.session_state[key + "_scope"] = versions
+
+
+def apply_publication_candidates(candidates, *, include_doi):
+    updated = skipped = failed = 0
+    for entry in candidates:
+        try:
+            if paper_utils_module.fill_publication_gaps(
+                supabase, get_current_user_id(), entry["paper"], entry["candidate"],
+                include_doi=include_doi,
+            ):
+                updated += 1
+            else:
+                skipped += 1
+        except LibraryConflict:
+            skipped += 1
+        except Exception:
+            logger.exception("Failed to fill publication gaps")
+            failed += 1
+    clear_library_caches()
+    message = f"更新 {updated}件 / スキップ {skipped}件 / 失敗 {failed}件"
+    if skipped or failed:
+        st.session_state["post_action_warning"] = (
+            message + "。重複・変更済みの文献は除外しました。対象を確認して再検索してください。"
+        )
+    else:
+        st.session_state["post_action_success"] = message
+    st.rerun()
+
+
 def build_missing_doi_candidates(papers):
     candidates = []
     for paper in papers:
@@ -2646,6 +2718,7 @@ def normalize_import_candidate(candidate):
     return {
         "title": candidate.get("title") or "",
         "authors": candidate.get("authors") or "",
+        "import_author_names": candidate.get("import_author_names"),
         "journal": candidate.get("journal") or "",
         "year": normalize_import_year(candidate.get("year")),
         "doi": normalize_doi(candidate.get("doi")),
@@ -2727,7 +2800,7 @@ def create_imported_paper(candidate, user_id, tags_text="", pdf_file=None):
         supabase,
         user_id,
         normalized["title"],
-        normalized["authors"],
+        normalized["import_author_names"] or normalized["authors"],
         normalized["journal"],
         normalized["year"],
         normalized["doi"],
@@ -2753,79 +2826,23 @@ def create_imported_paper(candidate, user_id, tags_text="", pdf_file=None):
 def update_existing_paper_from_import(existing_record, candidate, user_id, pdf_file=None):
     normalized = normalize_import_candidate(candidate)
     item_id = clean_optional_id(existing_record.get("item_id"))
-    if item_id:
-        item_result = (
-            supabase.table("items")
-            .select("extra")
-            .eq("id", item_id)
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-        extra = (item_result.data or [{}])[0].get("extra") or {}
-        extra["legacy_status"] = existing_record.get("status") or "未読"
-        item_fields = {
-            "title": normalized["title"] or existing_record.get("title") or "",
-            "publication_title": normalized["journal"] or existing_record.get("journal") or "",
-            "year": normalize_import_year(normalized["year"] or existing_record.get("year")),
-            "doi": normalized["doi"] or normalize_doi(existing_record.get("doi")) or None,
-            "url": normalized["url"] or normalize_url(existing_record.get("url")) or None,
-            "abstract_note": existing_record.get("notes") or "",
-            "extra": extra,
-            "volume": normalized["volume"] or existing_record.get("volume") or None,
-            "issue": normalized["issue"] or existing_record.get("issue") or None,
-            "pages": normalized["pages"] or existing_record.get("pages") or None,
-            "publisher": normalized["publisher"] or existing_record.get("publisher") or None,
-        }
-        (
-            supabase.table("items")
-            .update(item_fields)
-            .eq("id", item_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
-        if normalized["authors"]:
-            (
-                supabase.table("creators")
-                .delete()
-                .eq("item_id", item_id)
-                .execute()
-            )
-            for position, name in enumerate(
-                [name.strip() for name in normalized["authors"].split(",") if name.strip()],
-                start=1,
-            ):
-                (
-                    supabase.table("creators")
-                    .insert(
-                        {
-                            "item_id": item_id,
-                            "creator_type": "author",
-                            "literal_name": name,
-                            "position": position,
-                        }
-                    )
-                    .execute()
-                )
-    else:
-        (
-            supabase.table("papers")
-            .update(
-                {
-                    "title": normalized["title"] or existing_record.get("title") or "",
-                    "authors": normalized["authors"] or existing_record.get("authors") or "",
-                    "journal": normalized["journal"] or existing_record.get("journal") or "",
-                    "year": normalize_import_year(normalized["year"] or existing_record.get("year")),
-                    "doi": normalized["doi"] or normalize_doi(existing_record.get("doi")) or None,
-                    "url": normalized["url"] or normalize_url(existing_record.get("url")) or None,
-                    "status": existing_record.get("status") or "未読",
-                    "notes": existing_record.get("notes") or "",
-                }
-            )
-            .eq("id", existing_record["id"])
-            .eq("user_id", user_id)
-            .execute()
-        )
+    authors = normalized["authors"]
+    update_paper_details(
+        supabase, user_id, existing_record["id"],
+        existing_record.get("status") or "未読",
+        existing_record.get("notes") or "",
+        normalized["url"] or normalize_url(existing_record.get("url")) or None,
+        item_id=item_id,
+        title=normalized["title"] or existing_record.get("title"),
+        authors=(normalized["import_author_names"] or authors)
+        if authors and authors != existing_record.get("authors") else None,
+        journal=normalized["journal"] or existing_record.get("journal") or "",
+        year=normalize_import_year(normalized["year"] or existing_record.get("year")) or None,
+        doi=normalized["doi"] or normalize_doi(existing_record.get("doi")) or None,
+        volume=normalized["volume"] or None, issue=normalized["issue"] or None,
+        pages=normalized["pages"] or None, publisher=normalized["publisher"] or None,
+        expected_version=existing_record.get("updated_at"), source="インポート",
+    )
     if pdf_file and not has_attachment_path(existing_record.get("pdf_path")):
         pdf_path = upload_pdf_to_storage(supabase, pdf_file, user_id)
         update_paper_files(
@@ -2916,6 +2933,16 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         key=f"{key_prefix}_tags",
     )
     if st.button("選択内容でインポート", key=f"{key_prefix}_apply"):
+        user_id = get_current_user_id()
+        try:
+            trashed = paper_utils_module.fetch_trashed_papers(
+                supabase, user_id, columns="id,title,doi,year",
+            )
+        except Exception:
+            logger.exception("Failed to check trashed papers before import")
+            st.error("ゴミ箱との重複を確認できません。再読み込みしてからお試しください。")
+            return
+        trash_matches = 0
         imported_count = 0
         skipped_count = 0
         updated_count = 0
@@ -2947,14 +2974,25 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
             if not candidate["title"] and not candidate["doi"]:
                 skipped_count += 1
                 continue
+            original = normalized_candidates[index]
+            if candidate["authors"] == original["authors"]:
+                candidate["import_author_names"] = original.get("import_author_names")
             pdf_file = pdf_files[index] if pdf_files and index < len(pdf_files) else None
             current_match = find_import_duplicate_details(candidate, seen_records)
+            if not current_match and find_import_duplicate_details(candidate, trashed):
+                skipped_count += 1
+                trash_matches += 1
+                continue
             if action == "既存を更新":
                 existing = existing_by_id.get(duplicate.get("existing_id"))
                 if not duplicate.get("existing_id") or not existing or current_match.get("existing_id") != duplicate["existing_id"]:
                     failed_count += 1
                     continue
-                update_existing_paper_from_import(existing, candidate, get_current_user_id(), pdf_file=pdf_file)
+                try:
+                    update_existing_paper_from_import(existing, candidate, user_id, pdf_file=pdf_file)
+                except LibraryConflict:
+                    failed_count += 1
+                    continue
                 updated_count += 1
             else:
                 if current_match and action != "別文献として追加":
@@ -2962,13 +3000,17 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                     continue
                 create_imported_paper(
                     candidate,
-                    get_current_user_id(),
+                    user_id,
                     tags_text=import_tags,
                     pdf_file=pdf_file,
                 )
                 imported_count += 1
             seen_records.append(candidate)
         clear_library_caches()
+        if trash_matches:
+            st.session_state["post_action_warning"] = (
+                f"ゴミ箱と一致した{trash_matches}件は追加しませんでした。ゴミ箱から復元できます。"
+            )
         st.session_state["post_action_success"] = (
             f"インポート完了: 追加 {imported_count}件 / 更新 {updated_count}件 / "
             f"スキップ {skipped_count}件 / 失敗 {failed_count}件"
@@ -3126,19 +3168,8 @@ if "user_id" not in st.session_state:
     st.stop()
 
 
-if st.sidebar.button("ログアウト"):
-    sign_out_user(supabase)
-    st.rerun()
-
 apply_app_shell_styles()
-
-st.sidebar.write(f"ログイン中: {st.session_state.get('username', '')}")
-if st.session_state.get("email"):
-    st.sidebar.caption(st.session_state["email"])
-
-render_chrome_extension_download_sidebar()
-
-st.title("bunken")
+st.sidebar.title("bunken")
 post_action_success = st.session_state.pop("post_action_success", None)
 if post_action_success:
     st.success(post_action_success)
@@ -3156,15 +3187,19 @@ MENU_OPTIONS = [
     "コレクション",
     "重複確認",
     "文書引用",
+    "品質診断",
+    "ゴミ箱",
 ]
 requested_item = paper_utils_module.normalize_uuid_text(get_query_param("item"))
 if requested_item:
+    fetch_list_records_cached.clear()
     del st.query_params["item"]
     st.session_state["active_menu"] = "詳細"
     st.session_state["detail_keyword"] = ""
     st.session_state["detail_status_filter"] = ""
     st.session_state["detail_attachment_filter"] = ""
     st.session_state["detail_collection_filter"] = "すべて"
+    st.session_state["detail_section"] = "概要"
 if st.session_state.get("active_menu") not in MENU_OPTIONS:
     st.session_state["active_menu"] = "追加"
 menu = st.sidebar.selectbox(
@@ -3174,8 +3209,30 @@ menu = st.sidebar.selectbox(
 )
 st.session_state["active_menu"] = menu
 
+render_chrome_extension_download_sidebar()
+st.sidebar.divider()
+st.sidebar.write(st.session_state.get("username") or "ログイン中")
+if st.session_state.get("email"):
+    st.sidebar.caption(st.session_state["email"])
+if st.sidebar.button("ログアウト", icon=":material/logout:"):
+    clear_library_caches()
+    sign_out_user(supabase)
+    st.session_state.clear()
+    st.rerun()
 
-if menu == "追加":
+
+if menu == "ゴミ箱":
+    render_trash(supabase, get_current_user_id(), clear_library_caches)
+
+elif menu == "品質診断":
+    user_id = get_current_user_id()
+    st.header("書誌情報の品質診断")
+    render_quality_report(
+        fetch_list_records_cached(user_id), key_prefix=f"quality_{user_id}",
+        open_paper=lambda record_id: open_library_detail(record_id, edit=True),
+    )
+
+elif menu == "追加":
     user_id = get_current_user_id()
     st.header("文献追加")
 
@@ -3232,7 +3289,10 @@ if menu == "追加":
                 st.stop()
 
             if existing:
-                st.warning("このDOIの文献はすでに登録されています。")
+                if existing.get("status") == TRASH_STATUS:
+                    st.warning("このDOIの文献はゴミ箱にあります。メニューの「ゴミ箱」から復元できます。")
+                else:
+                    st.warning("このDOIの文献はすでに登録されています。")
                 st.stop()
 
         try:
@@ -3296,7 +3356,7 @@ elif menu == "検索":
             columns=(
                 "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
                 "pages, publisher, item_type, status, notes, pdf_path, "
-                "supporting_path, display_order"
+                "supporting_path, display_order, updated_at"
             ),
         )
         papers = filter_papers(
@@ -3327,56 +3387,57 @@ elif menu == "検索":
 elif menu == "一覧":
     user_id = get_current_user_id()
     all_records = fetch_list_records_cached(user_id)
-    try:
-        collections = fetch_collections_cached(user_id)
-    except Exception:
-        logger.exception("Failed to fetch collections")
-        stop_collection_load()
-    collection_label_by_id, collection_id_by_label = build_collection_label_maps(collections)
+    tree, memberships = library_folders(user_id)
+    collections = [tree.rows[k] for k in tree.paths]
+    collection_label_by_id = tree.paths
+    collection_id_by_label = {label: key for key, label in tree.paths.items()}
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader("文献一覧", width="content")
+        library_summary = st.empty()
+        if st.button("", icon=":material/refresh:", help="ライブラリを再読み込み", key="refresh_list"):
+            clear_library_caches()
+            st.rerun()
 
-    render_section_header(
-        "文献一覧",
-        "左でコレクションやスマートフィルタを選び、中央で文献を選択し、右で詳細・PDF・メモを編集します。",
-    )
-
-    with st.expander("絞り込み", expanded=True):
-        keyword = st.text_input("タイトル・著者・DOI・メモで絞り込み", key="list_keyword").strip()
-        filter_col1, filter_col2, filter_col3, filter_col4 = st.columns(4)
+    with st.container(horizontal=True, vertical_alignment="center", key="library_filters"):
+        keyword = st.text_input(
+            "タイトル・著者・DOI・メモで絞り込み", key="list_keyword",
+            placeholder="タイトル・著者・DOI・メモ", icon=":material/search:", label_visibility="collapsed",
+        ).strip()
+        filters = st.popover("絞り込み", icon=":material/tune:")
+        show_search = st.toggle("全文検索", key="library_search_panel")
+    with filters:
+        filter_col1, filter_col2 = st.columns(2)
         with filter_col1:
             status_filter = st.selectbox(
                 "ステータス",
                 [""] + READING_STATUSES,
-                key="list_status_filter",
+                format_func=lambda value: value or "すべて", key="list_status_filter",
             )
         with filter_col2:
             attachment_filter = st.selectbox(
                 "添付",
                 ["", "PDFあり", "補足資料あり", "添付あり", "添付なし"],
-                key="list_attachment_filter",
+                format_func=lambda value: value or "すべて", key="list_attachment_filter",
             )
-        with filter_col3:
+        with filter_col1:
             selected_collection_label = st.selectbox(
                 "コレクション",
                 ["すべて"] + list(collection_id_by_label.keys()),
                 key="list_collection_filter",
             )
-        with filter_col4:
+        with filter_col2:
             smart_filter = st.selectbox(
                 "スマート",
                 ["", "DOIなし", "PDFなし", "PDFあり", "未読", "引用予定", "メタデータ不足"],
-                key="list_smart_filter",
+                format_func=lambda value: value or "すべて", key="list_smart_filter",
             )
-
-        scoped_records = all_records
-        if selected_collection_label != "すべて":
-            selected_collection_id = collection_id_by_label[selected_collection_label]
-            try:
-                scoped_records = fetch_collection_papers_cached(user_id, selected_collection_id)
-            except Exception:
-                logger.exception("Failed to fetch papers for selected collection")
-                stop_collection_load()
-
-        scoped_tag_map = get_tag_map_for_papers(supabase, scoped_records)
+    scoped_records = collection_scope(
+        tree, memberships, all_records, selected_collection_label, "list"
+    )
+    with filters:
+        scoped_tag_map = fetch_tag_map_cached(
+            user_id, tuple((row["id"], row.get("item_id")) for row in all_records)
+        )
         tag_options = sorted(
             {
                 tag
@@ -3429,29 +3490,37 @@ elif menu == "一覧":
             for record in filtered_records
             if normalize_doi(record.get("doi")) and has_missing_publication_metadata(record)
         ]
+    if show_search:
+        with st.container():
+            render_library_search(
+                supabase, user_id, filtered_records, open_paper=open_library_detail,
+                open_pdf=open_library_pdf,
+            )
+    active_filters = [
+        value for value in (status_filter, attachment_filter, selected_collection_label, smart_filter, selected_tag)
+        if value and value != "すべて"
+    ]
+    if active_filters:
+        st.caption("絞り込み: " + " ・ ".join(active_filters))
     df = pd.DataFrame(filtered_records)
-
-    if all_records:
-        metric_col1, metric_col2, metric_col3, metric_col4 = st.columns(4)
-        with metric_col1:
-            render_kpi("表示中", f"{len(filtered_records)}件")
-        with metric_col2:
-            render_kpi("全ライブラリ", f"{len(all_records)}件")
-        with metric_col3:
-            render_kpi("DOIなし", f"{sum(1 for record in filtered_records if not normalize_doi(record.get('doi')))}件")
-        with metric_col4:
-            render_kpi("PDFなし", f"{sum(1 for record in filtered_records if not has_attachment_path(record.get('pdf_path')))}件")
-
-    sort_option = st.selectbox("並び替え", SORT_OPTIONS)
-    added_oldest_first = st.session_state.get("list_added_oldest_first", False)
-    if sort_option == "追加順":
-        current_order_label = "古い順" if added_oldest_first else "新しい順"
-        if st.button(
-            f"追加順を切替（現在: {current_order_label}）",
-            key="toggle_list_added_order",
-        ):
-            st.session_state["list_added_oldest_first"] = not added_oldest_first
-            st.rerun()
+    missing_dois = sum(1 for record in filtered_records if not normalize_doi(record.get("doi")))
+    missing_pdfs = sum(1 for record in filtered_records if not has_attachment_path(record.get("pdf_path")))
+    library_summary.caption(
+        f"表示 {len(filtered_records)} / {len(all_records)} 件　・　DOIなし {missing_dois}件　・　PDFなし {missing_pdfs}件"
+    )
+    toolbar = st.container(horizontal=True, vertical_alignment="center", gap="small", key="library_toolbar")
+    with toolbar:
+        list_view_mode = st.segmented_control(
+            "表示形式", ["カード", "3ペイン"], default="3ペイン",
+            key="list_view_mode", label_visibility="collapsed", required=True,
+        )
+        sort_option = st.selectbox(
+            "並び替え", ["新着順", "登録の古い順", *SORT_OPTIONS[1:]],
+            label_visibility="collapsed", key="list_sort", width=175,
+        )
+    added_oldest_first = sort_option == "登録の古い順"
+    if sort_option in ("新着順", "登録の古い順"):
+        sort_option = "追加順"
     df = sort_papers_dataframe(df, sort_option, added_oldest_first=added_oldest_first)
 
     if not all_records:
@@ -3461,12 +3530,7 @@ elif menu == "一覧":
     else:
         records = df.to_dict(orient="records")
         tag_map = scoped_tag_map
-        list_view_mode = st.segmented_control(
-            "表示形式",
-            ["カード", "3ペイン"],
-            default="3ペイン",
-            key="list_view_mode",
-        )
+
         citation_usage_map = {}
         if list_view_mode != "3ペイン":
             citation_usage_map = get_citation_usage_map_for_display(user_id, records)
@@ -3480,35 +3544,13 @@ elif menu == "一覧":
             and clean_optional_id(record.get("item_id"))
             and has_missing_publication_metadata(record)
         ]
-        tool_col1, tool_col2, tool_col3, tool_spacer = st.columns([1, 1, 1, 3])
-        with tool_col1:
-            with st.popover("エクスポート", use_container_width=True):
-                export_col1, export_col2, export_col3 = st.columns(3)
-                with export_col1:
-                    word_bytes = export_to_word_bytes(records)
-                    st.download_button(
-                        "Word",
-                        data=word_bytes,
-                        file_name="references.docx",
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        use_container_width=True,
-                    )
-                with export_col2:
-                    st.download_button(
-                        "BibTeX",
-                        data=export_to_bibtex_text(records).encode("utf-8"),
-                        file_name="references.bib",
-                        mime="application/x-bibtex",
-                        use_container_width=True,
-                    )
-                with export_col3:
-                    st.download_button(
-                        "RIS",
-                        data=export_to_ris_text(records).encode("utf-8"),
-                        file_name="references.ris",
-                        mime="application/x-research-info-systems",
-                        use_container_width=True,
-                    )
+        with toolbar:
+            export_panel = st.popover("エクスポート", key="list_export", on_change="rerun", icon=":material/download:")
+            doi_popover = st.popover(f"DOI取得 ({len(missing_doi_records)})")
+            metadata_popover = st.popover(f"メタデータ補完 ({len(doi_metadata_records)})")
+        if export_panel.open:
+            with export_panel:
+                render_checked_exports(records, key_prefix=f"{user_id}_list")
         bulk_options = {str(record["id"]): record for record in records}
         bulk_label_by_id = {
             record_id: f"[{record.get('ref_no')}] {record.get('title') or '無題'} ({record.get('year') or '-'})"
@@ -3701,49 +3743,18 @@ elif menu == "一覧":
 
             with bulk_tab4:
                 if selected_bulk_records:
-                    export_targets = selected_bulk_records
-                    export_suffix = "selected"
+                    render_checked_exports(selected_bulk_records, key_prefix=f"{user_id}_bulk")
                 else:
-                    export_targets = records
-                    export_suffix = "filtered"
-                    st.caption("未選択の場合は、現在表示中の全件を出力します。")
-                export_col1, export_col2, export_col3 = st.columns(3)
-                with export_col1:
-                    st.download_button(
-                        "Word",
-                        data=export_to_word_bytes(export_targets),
-                        file_name=f"references-{export_suffix}.docx",
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        key="bulk_export_word",
-                        use_container_width=True,
-                    )
-                with export_col2:
-                    st.download_button(
-                        "BibTeX",
-                        data=export_to_bibtex_text(export_targets).encode("utf-8"),
-                        file_name=f"references-{export_suffix}.bib",
-                        mime="application/x-bibtex",
-                        key="bulk_export_bibtex",
-                        use_container_width=True,
-                    )
-                with export_col3:
-                    st.download_button(
-                        "RIS",
-                        data=export_to_ris_text(export_targets).encode("utf-8"),
-                        file_name=f"references-{export_suffix}.ris",
-                        mime="application/x-research-info-systems",
-                        key="bulk_export_ris",
-                        use_container_width=True,
-                    )
-        with tool_col2:
-            doi_popover_label = f"DOI取得 ({len(missing_doi_records)})"
-            doi_popover = st.popover(doi_popover_label, use_container_width=True)
+                    st.caption("対象文献を選択してください。全件の出力は一覧のエクスポートから行えます。")
+
         with doi_popover:
+            refresh_candidate_scope("missing_doi_candidates", missing_doi_records)
             st.caption(
                 "Crossrefでタイトル検索し、タイトル一致または年一致の強い候補だけを表示します。"
                 "適用時も空のDOIだけを埋め、既存のDOIは上書きしません。"
             )
             if st.button("候補を検索", key="preview_missing_doi_candidates"):
+                st.session_state.pop("apply_missing_doi_confirm", None)
                 with st.spinner("Crossrefで候補を検索しています..."):
                     st.session_state["missing_doi_candidates"] = build_missing_doi_candidates(
                         missing_doi_records
@@ -3770,55 +3781,7 @@ elif menu == "一覧":
                     if not apply_confirm:
                         st.error("適用するには確認チェックを入れてください。")
                     else:
-                        updated_count = 0
-                        skipped_count = 0
-                        for item in candidates:
-                            paper = item["paper"]
-                            candidate = item["candidate"]
-                            if normalize_doi(paper.get("doi")):
-                                skipped_count += 1
-                                continue
-                            existing = find_existing_user_paper_by_doi(
-                                supabase,
-                                user_id,
-                                candidate["doi"],
-                                columns="id, item_id, title",
-                            )
-                            existing_ids = {
-                                str(existing.get("id")),
-                                str(existing.get("item_id")),
-                            } if existing else set()
-                            paper_ids = {
-                                str(paper.get("id")),
-                                str(paper.get("item_id")),
-                            }
-                            if existing and not (existing_ids & paper_ids):
-                                skipped_count += 1
-                                continue
-
-                            update_paper_details(
-                                supabase,
-                                user_id,
-                                paper["id"],
-                                paper.get("status") or "",
-                                paper.get("notes") or "",
-                                normalize_url(paper.get("url")) or None,
-                                item_id=clean_optional_id(paper.get("item_id")),
-                                doi=candidate["doi"],
-                                volume=paper.get("volume") or candidate.get("volume") or "",
-                                issue=paper.get("issue") or candidate.get("issue") or "",
-                                pages=paper_utils_module.normalize_publication_pages(paper.get("pages"), candidate.get("pages")),
-                                publisher=paper.get("publisher")
-                                or candidate.get("publisher")
-                                or "",
-                            )
-                            updated_count += 1
-                        st.session_state.pop("missing_doi_candidates", None)
-                        clear_library_caches()
-                        st.success(
-                            f"DOI候補を適用しました: 更新 {updated_count}件 / スキップ {skipped_count}件"
-                        )
-                        st.rerun()
+                        apply_publication_candidates(candidates, include_doi=True)
             elif missing_doi_searched and missing_doi_records:
                 st.info(
                     "Crossrefで適用できるDOI候補は見つかりませんでした。"
@@ -3828,12 +3791,9 @@ elif menu == "一覧":
                 st.write("候補検索を実行してください。")
             else:
                 st.write("DOI未入力の文献はありません。")
-        with tool_col3:
-            metadata_popover = st.popover(
-                f"メタデータ補完 ({len(doi_metadata_records)})",
-                use_container_width=True,
-            )
+
         with metadata_popover:
+            refresh_candidate_scope("doi_metadata_candidates", doi_metadata_records)
             if st.button("DOIから書誌情報を更新", key="review_full_bibliography", use_container_width=True):
                 render_bibliography_review(supabase, user_id, all_records, clear_library_caches)
             st.divider()
@@ -3853,6 +3813,7 @@ elif menu == "一覧":
                     use_container_width=True,
                 )
             if st.button("不足メタデータ候補を検索", key="preview_doi_metadata_candidates"):
+                st.session_state.pop("apply_doi_metadata_confirm", None)
                 with st.spinner("CrossrefでDOIメタデータを取得しています..."):
                     st.session_state["doi_metadata_candidates"] = build_existing_doi_metadata_candidates(
                         doi_metadata_records
@@ -3885,31 +3846,7 @@ elif menu == "一覧":
                     if not metadata_confirm:
                         st.error("適用するには確認チェックを入れてください。")
                     else:
-                        updated_count = 0
-                        for item in metadata_candidates:
-                            paper = item["paper"]
-                            candidate = item["candidate"]
-                            update_paper_details(
-                                supabase,
-                                user_id,
-                                paper["id"],
-                                paper.get("status") or "",
-                                paper.get("notes") or "",
-                                normalize_url(paper.get("url")) or None,
-                                item_id=clean_optional_id(paper.get("item_id")),
-                                doi=normalize_doi(paper.get("doi")),
-                                volume=paper.get("volume") or candidate.get("volume") or "",
-                                issue=paper.get("issue") or candidate.get("issue") or "",
-                                pages=paper_utils_module.normalize_publication_pages(paper.get("pages"), candidate.get("pages")),
-                                publisher=paper.get("publisher")
-                                or candidate.get("publisher")
-                                or "",
-                            )
-                            updated_count += 1
-                        st.session_state.pop("doi_metadata_candidates", None)
-                        clear_library_caches()
-                        st.success(f"DOIメタデータを補完しました: {updated_count}件")
-                        st.rerun()
+                        apply_publication_candidates(metadata_candidates, include_doi=False)
             elif metadata_searched and doi_metadata_records:
                 st.info(
                     "Crossrefで補完できる巻・号・ページ・出版社は見つかりませんでした。"
@@ -3937,14 +3874,7 @@ elif menu == "一覧":
                 ):
                     st.rerun()
 
-                try:
-                    pane_collection_counts = fetch_collection_counts_cached(
-                        tuple(collection["id"] for collection in collections)
-                    )
-                except Exception:
-                    logger.exception("Failed to fetch collection counts for list pane")
-                    pane_collection_counts = {}
-
+                pane_collection_counts = visible_counts(all_records, memberships)
                 for collection in collections:
                     collection_label = collection_label_by_id.get(collection["id"])
                     if not collection_label:
@@ -3952,7 +3882,7 @@ elif menu == "一覧":
                     count = pane_collection_counts.get(collection["id"], 0)
                     selected_prefix = "● " if selected_collection_label == collection_label else ""
                     if st.button(
-                        f"{selected_prefix}{collection.get('name') or '無題'} ({count})",
+                        f"{selected_prefix}{collection_label} ({count})",
                         key=f"list_pane_collection_{collection['id']}",
                         use_container_width=True,
                         on_click=set_list_filters,
@@ -4059,33 +3989,31 @@ elif menu == "一覧":
             with pane_col2:
                 render_section_header("文献", f"{len(records)}件")
                 st.caption(f"一括操作で選択中: {len(selected_bulk_records)}件")
-                nav_col1, nav_col2, nav_col3 = st.columns([1, 1, 1])
-                with nav_col1:
-                    if st.button(
-                        "前へ",
-                        key="list_pane_prev_paper",
-                        disabled=selected_list_index <= 0,
-                        use_container_width=True,
-                    ):
-                        st.session_state["list_selected_paper_id"] = paper_ids[
-                            selected_list_index - 1
-                        ]
-                        st.rerun()
-                with nav_col2:
+                with st.container(horizontal=True, vertical_alignment="center", key="pane_navigation"):
+                    st.button(
+                        "", icon=":material/chevron_left:", help="前の文献",
+                        key="list_pane_prev_paper", disabled=selected_list_index <= 0,
+                        on_click=open_list_paper, args=(paper_ids[max(0, selected_list_index - 1)],),
+                    )
                     st.caption(f"{selected_list_index + 1} / {len(paper_ids)}")
-                with nav_col3:
-                    if st.button(
-                        "次へ",
-                        key="list_pane_next_paper",
-                        disabled=selected_list_index >= len(paper_ids) - 1,
-                        use_container_width=True,
-                    ):
-                        st.session_state["list_selected_paper_id"] = paper_ids[
-                            selected_list_index + 1
-                        ]
+                    st.button(
+                        "", icon=":material/chevron_right:", help="次の文献",
+                        key="list_pane_next_paper", disabled=selected_list_index >= len(paper_ids) - 1,
+                        on_click=open_list_paper, args=(paper_ids[min(len(paper_ids) - 1, selected_list_index + 1)],),
+                    )
+                page_size = 40
+                page_start = selected_list_index // page_size * page_size
+                if len(records) > page_size:
+                    page = st.selectbox(
+                        "表示範囲", range(0, len(records), page_size),
+                        index=page_start // page_size,
+                        format_func=lambda start: f"{start + 1}〜{min(len(records), start + page_size)} 件",
+                    )
+                    if page != page_start:
+                        open_list_paper(paper_ids[page])
                         st.rerun()
-                with st.container(height=680, border=False):
-                    for record_index, record in enumerate(records, start=1):
+                with st.container(height=680, border=False, gap="small", key="pane_records"):
+                    for record in records[page_start:page_start + page_size]:
                         record_id = str(record["id"])
                         is_selected = record_id == selected_list_paper_id
                         status = record.get("status") or "未設定"
@@ -4102,203 +4030,133 @@ elif menu == "一覧":
                             marker_html_parts.append(make_status_pill("DOIなし", "danger"))
                         if missing_metadata_text:
                             marker_html_parts.append(make_status_pill("補完待ち", "warning"))
-                        render_compact_paper_card(
-                            record,
-                            is_selected,
-                            "".join(marker_html_parts),
-                        )
-                        bulk_selected = record_id in selected_bulk_ids
-                        select_col, open_col, status_col = st.columns([1, 1, 2])
-                        with select_col:
-                            select_label = "選択中" if bulk_selected else "選択"
+                        with st.container(key=f"libcard_{record_id}", gap=None):
+                            render_compact_paper_card(record, is_selected, "".join(marker_html_parts))
                             st.button(
-                                select_label,
-                                key=f"list_pane_bulk_select_{record_id}",
-                                use_container_width=True,
-                                on_click=toggle_bulk_selection,
-                                args=(record_id,),
-                            )
-                        with open_col:
-                            st.button(
-                                "表示中" if is_selected else "表示",
+                                f"文献 {record['ref_no']} を開く",
                                 key=f"list_pane_open_card_{record_id}",
-                                disabled=is_selected,
-                                use_container_width=True,
-                                on_click=open_list_paper,
-                                args=(record_id,),
+                                on_click=open_list_paper, args=(record_id,),
                             )
-                        with status_col:
-                            if is_selected:
-                                status_cols = st.columns(3)
-                                for status_index, next_status in enumerate(
-                                    ("未読", "読書中", "読了")
-                                ):
-                                    with status_cols[status_index]:
-                                        if st.button(
-                                            next_status,
-                                            key=f"list_pane_quick_status_{record_id}_{next_status}",
-                                            disabled=status == next_status,
-                                            use_container_width=True,
-                                        ):
-                                            update_paper_details(
-                                                supabase,
-                                                user_id,
-                                                record["id"],
-                                                next_status,
-                                                record.get("notes") or "",
-                                                normalize_url(record.get("url")) or None,
-                                                item_id=clean_optional_id(record.get("item_id")),
-                                                doi=normalize_doi(record.get("doi")),
-                                                volume=record.get("volume") or "",
-                                                issue=record.get("issue") or "",
-                                                pages=record.get("pages") or "",
-                                                publisher=record.get("publisher") or "",
-                                            )
-                                            clear_library_caches()
-                                            st.success(f"ステータスを{next_status}にしました。")
-                                            st.rerun()
-                        if record_index >= 80:
-                            st.caption("表示件数が多いため、中央ペインは先頭80件まで表示しています。")
-                            break
+                        bulk_selected = record_id in selected_bulk_ids
+                        st.button(
+                            "選択中" if bulk_selected else "選択",
+                            icon=":material/check_box:" if bulk_selected else ":material/check_box_outline_blank:",
+                            key=f"list_pane_bulk_select_{record_id}",
+                            type="primary" if bulk_selected else "tertiary",
+                            on_click=toggle_bulk_selection, args=(record_id,),
+                        )
 
             selected_list_paper = paper_by_id[selected_list_paper_id]
-            selected_reference_ids = tuple(
-                str(reference_id)
-                for reference_id in (
-                    selected_list_paper.get("id"),
-                    clean_optional_id(selected_list_paper.get("item_id")),
-                )
-                if reference_id is not None
-            )
-            selected_citation_usage_map = get_citation_usage_map_for_refs_cached(
-                user_id,
-                selected_reference_ids,
-            )
+            selected_citation_usage_map = get_citation_usage_map_for_display(user_id, all_records)
             with pane_col3:
-                render_section_header("詳細", selected_list_paper.get("title") or "無題")
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.text("文献詳細")
+                    selected_status = selected_list_paper.get("status")
+                    status_options = READING_STATUSES if selected_status in READING_STATUSES else ["未設定", *READING_STATUSES]
+                    status_key = f"pane_status_{selected_list_paper_id}_{selected_list_paper.get('updated_at')}"
+                    st.selectbox(
+                        "読書ステータス", status_options,
+                        index=status_options.index(selected_status) if selected_status in READING_STATUSES else 0,
+                        label_visibility="collapsed", width=150, key=status_key,
+                        on_change=change_pane_status, args=(user_id, selected_list_paper, status_key),
+                    )
                 quick_tabs = st.tabs(
-                    ["概要", "PDF", "読書", "タグ", "引用", "Word引用", "編集"]
+                    ["概要", "PDF", "読書", "タグ", "引用", "Word", "編集"],
+                    key="list_pane_section", on_change="rerun",
                 )
                 with quick_tabs[0]:
-                    render_paper_summary(
-                        selected_list_paper,
-                        tag_map=tag_map,
-                        citation_usage_map=selected_citation_usage_map,
-                    )
-                    detail_col1, detail_col2 = st.columns(2)
-                    with detail_col1:
+                    if quick_tabs[0].open:
+                        render_paper_summary(
+                            selected_list_paper,
+                            tag_map=tag_map,
+                            citation_usage_map=selected_citation_usage_map,
+                        )
                         if st.button(
                             "詳細を開く",
                             key=f"list_pane_open_detail_{selected_list_paper['id']}",
-                            use_container_width=True,
+                            icon=":material/open_in_full:",
                         ):
-                            st.session_state["detail_selected_paper_id"] = str(
-                                selected_list_paper["id"]
-                            )
-                            st.session_state["active_menu"] = "詳細"
-                            st.rerun()
-                    with detail_col2:
-                        paper_url = normalize_url(selected_list_paper.get("url"))
-                        if paper_url:
-                            st.link_button("Web", paper_url, use_container_width=True)
+                            open_library_detail(selected_list_paper["id"])
                 with quick_tabs[1]:
-                    render_paper_pdf_preview(
-                        selected_list_paper,
-                        key_prefix="list_pane",
-                        user_id=user_id,
-                    )
+                    if quick_tabs[1].open:
+                        render_paper_pdf_preview(
+                            selected_list_paper,
+                            key_prefix="list_pane",
+                            user_id=user_id,
+                        )
                 with quick_tabs[2]:
-                    render_pdf_annotation_summary(
-                        selected_list_paper,
-                        user_id,
-                        key_prefix="list_pane_annotations",
-                        page_state_key=f"list_pane_pdf_page_{selected_list_paper['id']}",
-                    )
-                    render_reading_workflow(
-                        selected_list_paper,
-                        user_id,
-                        key_prefix="list_pane_reading",
-                    )
+                    if quick_tabs[2].open:
+                        render_pdf_annotation_summary(
+                            selected_list_paper,
+                            user_id,
+                            key_prefix="list_pane_annotations",
+                        )
+                        render_reading_workflow(
+                            selected_list_paper,
+                            user_id,
+                            key_prefix="list_pane_reading",
+                        )
                 with quick_tabs[3]:
-                    render_paper_tag_editor(
-                        selected_list_paper,
-                        user_id,
-                        tag_map,
-                        key_prefix="list_pane",
-                    )
+                    if quick_tabs[3].open:
+                        render_paper_tag_editor(
+                            selected_list_paper,
+                            user_id,
+                            tag_map,
+                            key_prefix="list_pane",
+                        )
                 with quick_tabs[4]:
-                    citation_style_label, citation_style = render_csl_style_selector(
-                        f"list_pane_citation_style_{selected_list_paper['id']}",
-                    )
-                    citation_text = make_word_citation(
-                        selected_list_paper,
-                        style=citation_style,
-                    )
-                    st.caption(f"CSL: {citation_style_label}")
-                    st.code(citation_text)
-                    citation_file_name = re.sub(
-                        r"[^A-Za-z0-9._-]+",
-                        "-",
-                        selected_list_paper.get("title") or "citation",
-                    ).strip("-")
-                    export_col1, export_col2 = st.columns(2)
-                    with export_col1:
-                        st.download_button(
-                            "BibTeX",
-                            data=make_bibtex_entry(selected_list_paper).encode("utf-8"),
-                            file_name=f"{citation_file_name or 'citation'}.bib",
-                            mime="application/x-bibtex",
-                            key=f"list_pane_bibtex_{selected_list_paper['id']}",
-                            use_container_width=True,
+                    if quick_tabs[4].open:
+                        citation_style_label, citation_style = render_csl_style_selector(
+                            f"list_pane_citation_style_{selected_list_paper['id']}",
                         )
-                    with export_col2:
-                        st.download_button(
-                            "RIS",
-                            data=make_ris_entry(selected_list_paper).encode("utf-8"),
-                            file_name=f"{citation_file_name or 'citation'}.ris",
-                            mime="application/x-research-info-systems",
-                            key=f"list_pane_ris_{selected_list_paper['id']}",
-                            use_container_width=True,
+                        citation_text = make_word_citation(
+                            selected_list_paper,
+                            style=citation_style,
                         )
+                        st.caption(f"CSL: {citation_style_label}")
+                        st.code(citation_text)
+                        render_checked_exports([selected_list_paper], key_prefix=f"{user_id}_pane")
                 with quick_tabs[5]:
-                    usage_entries = get_paper_usage_entries(
-                        selected_citation_usage_map,
-                        selected_list_paper,
-                    )
-                    if not usage_entries:
-                        st.write("この文献は同期済みWord文書ではまだ使われていません。")
-                    else:
-                        for entry in usage_entries:
-                            st.markdown(f"**{entry.get('document_title') or '無題'}**")
-                            if entry.get("citation_text"):
-                                st.write(entry["citation_text"])
-                            if entry.get("context_text"):
-                                st.info(entry["context_text"])
-                            if entry.get("updated_at"):
-                                st.caption(f"更新: {entry['updated_at']}")
+                    if quick_tabs[5].open:
+                        usage_entries = get_paper_usage_entries(
+                            selected_citation_usage_map,
+                            selected_list_paper,
+                        )
+                        if not usage_entries:
+                            st.write("この文献は同期済みWord文書ではまだ使われていません。")
+                        else:
+                            for entry in usage_entries:
+                                st.markdown(f"**{entry.get('document_title') or '無題'}**")
+                                if entry.get("citation_text"):
+                                    st.write(entry["citation_text"])
+                                if entry.get("context_text"):
+                                    st.info(entry["context_text"])
+                                if entry.get("updated_at"):
+                                    st.caption(f"更新: {entry['updated_at']}")
                 with quick_tabs[6]:
-                    render_paper_edit_form(
-                        selected_list_paper,
-                        user_id,
-                        collections=collections,
-                        collection_label_by_id=collection_label_by_id,
-                        collection_id_by_label=collection_id_by_label,
-                        key_prefix="list_pane_edit",
-                    )
-                    render_paper_delete_control(
-                        selected_list_paper,
-                        user_id,
-                        key_prefix="list_pane_edit",
-                    )
+                    if quick_tabs[6].open:
+                        render_paper_edit_form(
+                            selected_list_paper,
+                            user_id,
+                            collections=collections,
+                            collection_label_by_id=collection_label_by_id,
+                            collection_id_by_label=collection_id_by_label,
+                            key_prefix="list_pane_edit",
+                        )
+                        render_paper_delete_control(
+                            selected_list_paper,
+                            user_id,
+                            key_prefix="list_pane_edit",
+                        )
             st.stop()
 
         for _, row in df.iterrows():
             row_dict = row.to_dict()
             item_id = clean_optional_id(row_dict.get("item_id"))
             pdf_path = row_dict.get("pdf_path")
-            signed_url = create_pdf_signed_url(supabase, pdf_path, 3600)
+            signed_url = attachment_link(user_id, pdf_path)
             supporting_path = row_dict.get("supporting_path")
-            supporting_url = create_pdf_signed_url(supabase, supporting_path, 3600)
+            supporting_url = attachment_link(user_id, supporting_path)
             paper_url = normalize_url(row_dict.get("url"))
 
             with st.container():
@@ -4327,13 +4185,7 @@ elif menu == "一覧":
                         st.write("引用予定メモ:")
                         render_multiline_text(notes_parts["citation"])
 
-                attachments = []
-                if signed_url:
-                    attachments.append("PDF")
-                if supporting_url:
-                    attachments.append("資料")
-                if attachments:
-                    st.caption("添付: " + " / ".join(attachments))
+                show_attachment_state(row_dict, signed_url, supporting_url)
 
                 tags_list = get_paper_tag_list(tag_map, row_dict)
                 if tags_list:
@@ -4363,9 +4215,7 @@ elif menu == "一覧":
 
                 with action_col1:
                     if st.button("詳細", key=f"detail_{row_dict['id']}", use_container_width=True):
-                        st.session_state["detail_selected_paper_id"] = str(row_dict["id"])
-                        st.session_state["active_menu"] = "詳細"
-                        st.rerun()
+                        open_library_detail(row_dict["id"])
 
                 with action_col2:
                     if st.button("引用", key=f"cite_{row_dict['id']}", use_container_width=True):
@@ -4373,15 +4223,15 @@ elif menu == "一覧":
 
                 with action_col3:
                     if signed_url:
-                        st.link_button("PDF", signed_url, use_container_width=True)
+                        st.link_button("PDF", signed_url, key=f"card_pdf_{row_dict['id']}", width="stretch")
 
                 with action_col4:
                     if supporting_url:
-                        st.link_button("資料", supporting_url, use_container_width=True)
+                        st.link_button("資料", supporting_url, key=f"card_support_{row_dict['id']}", width="stretch")
 
                 with action_col5:
                     if paper_url:
-                        st.link_button("Web", paper_url, use_container_width=True)
+                        st.link_button("Web", paper_url, key=f"card_web_{row_dict['id']}", width="stretch")
 
                 with st.expander("並び順"):
                     order_col1, order_col2 = st.columns(2)
@@ -4410,16 +4260,16 @@ elif menu == "一覧":
                             clear_library_caches()
                             st.rerun()
 
-                with st.expander("編集"):
-                    render_paper_edit_form(
-                        row_dict,
-                        user_id,
-                        collections=collections,
-                        collection_label_by_id=collection_label_by_id,
-                        collection_id_by_label=collection_id_by_label,
-                        key_prefix="list",
-                    )
-
+                with st.expander("編集", key=f"card_edit_{row_dict['id']}", on_change="rerun") as edit_panel:
+                    if edit_panel.open:
+                        render_paper_edit_form(
+                            row_dict,
+                            user_id,
+                            collections=collections,
+                            collection_label_by_id=collection_label_by_id,
+                            collection_id_by_label=collection_id_by_label,
+                            key_prefix="list",
+                        )
                 render_paper_delete_control(row_dict, user_id, key_prefix="list_card")
                 st.divider()
 
@@ -4429,21 +4279,16 @@ elif menu == "詳細":
     st.header("文献詳細")
 
     try:
-        result = fetch_user_papers(
-            supabase,
-            user_id,
-            columns=(
-                "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-                "pages, publisher, item_type, status, notes, pdf_path, "
-                "supporting_path, display_order"
-            ),
-        )
-        papers = result.data or []
+        papers = fetch_list_records_cached(user_id)
     except Exception:
         logger.exception("Failed to fetch papers for detail view")
         st.error("文献の取得に失敗しました。")
-        papers = []
+        st.stop()
 
+    requested_detail = st.session_state.pop("requested_detail", None)
+    if requested_detail and not any(str(p["id"]) == requested_detail for p in papers):
+        st.warning("指定の文献が見つかりません。ライブラリを再読み込みしてください。")
+        st.stop()
     if requested_item:
         match = next((p for p in papers if str(p.get("item_id")) == requested_item), None)
         if not match:
@@ -4454,13 +4299,10 @@ elif menu == "詳細":
     if not papers:
         st.write("文献がありません。")
     else:
-        try:
-            collections_result = fetch_user_collections(supabase, user_id)
-            collections = collections_result.data or []
-        except Exception:
-            logger.exception("Failed to fetch collections")
-            stop_collection_load()
-        collection_label_by_id, collection_id_by_label = build_collection_label_maps(collections)
+        tree, memberships = library_folders(user_id)
+        collections = [tree.rows[k] for k in tree.paths]
+        collection_label_by_id = tree.paths
+        collection_id_by_label = {label: key for key, label in tree.paths.items()}
 
         keyword = st.text_input("タイトル・著者・DOIで絞り込み", key="detail_keyword").strip()
         filter_col1, filter_col2, filter_col3 = st.columns(3)
@@ -4483,26 +4325,12 @@ elif menu == "詳細":
                 key="detail_collection_filter",
             )
 
-        scoped_papers = papers
-        if selected_collection_label != "すべて":
-            selected_collection_id = collection_id_by_label[selected_collection_label]
-            try:
-                scoped_papers = fetch_papers_for_collection(
-                    supabase,
-                    user_id,
-                    selected_collection_id,
-                    columns=(
-                        "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-                        "pages, publisher, item_type, status, notes, pdf_path, "
-                        "supporting_path, display_order"
-                    ),
-                )
-            except Exception:
-                logger.exception("Failed to fetch papers for selected collection")
-                stop_collection_load()
+        detail_papers = collection_scope(
+            tree, memberships, papers, selected_collection_label, "detail"
+        )
 
         filtered_papers = filter_papers(
-            scoped_papers,
+            detail_papers,
             keyword=keyword,
             status=status_filter,
             attachment_filter=attachment_filter,
@@ -4554,148 +4382,109 @@ elif menu == "詳細":
             )
             selected_paper = paper_by_id[selected_paper_id]
 
-            tag_map = get_tag_map_for_papers(supabase, [selected_paper])
-            citation_usage_map = get_citation_usage_map_for_display(user_id, [selected_paper])
+            tag_map = fetch_tag_map_cached(
+                user_id, tuple((row["id"], row.get("item_id")) for row in papers)
+            )
+            citation_usage_map = get_citation_usage_map_for_display(user_id, papers)
 
             info_tab, pdf_tab, reading_tab, tags_tab, citation_tab, edit_tab = st.tabs(
-                ["概要", "PDF", "読書", "タグ", "引用", "編集"]
+                ["概要", "PDF", "読書", "タグ", "引用", "編集"], key="detail_section", on_change="rerun",
             )
             with info_tab:
-                render_paper_summary(
-                    selected_paper,
-                    tag_map=tag_map,
-                    citation_usage_map=citation_usage_map,
-                )
+                if info_tab.open:
+                    render_paper_summary(
+                        selected_paper,
+                        tag_map=tag_map,
+                        citation_usage_map=citation_usage_map,
+                    )
 
             with pdf_tab:
-                render_paper_pdf_preview(selected_paper, key_prefix="detail", user_id=user_id)
+                if pdf_tab.open:
+                    render_paper_pdf_preview(selected_paper, key_prefix="detail", user_id=user_id)
 
             with reading_tab:
-                render_reading_workflow(selected_paper, user_id, key_prefix="detail_reading")
+                if reading_tab.open:
+                    render_reading_workflow(selected_paper, user_id, key_prefix="detail_reading")
 
             with tags_tab:
-                render_paper_tag_editor(
-                    selected_paper,
-                    user_id,
-                    tag_map,
-                    key_prefix="detail",
-                )
+                if tags_tab.open:
+                    render_paper_tag_editor(
+                        selected_paper,
+                        user_id,
+                        tag_map,
+                        key_prefix="detail",
+                    )
 
             with citation_tab:
-                citation_style_label, citation_style = render_csl_style_selector(
-                    f"detail_citation_style_{selected_paper['id']}",
-                )
-                citation_text = make_word_citation(selected_paper, style=citation_style)
-                st.caption(f"CSL: {citation_style_label}")
-                st.code(citation_text)
-                citation_file_name = re.sub(
-                    r"[^A-Za-z0-9._-]+",
-                    "-",
-                    selected_paper.get("title") or "citation",
-                ).strip("-")
-                with st.expander("エクスポート"):
-                    export_col1, export_col2, export_col3 = st.columns(3)
-                    with export_col1:
+                if citation_tab.open:
+                    citation_style_label, citation_style = render_csl_style_selector(
+                        f"detail_citation_style_{selected_paper['id']}",
+                    )
+                    citation_text = make_word_citation(selected_paper, style=citation_style)
+                    st.caption(f"CSL: {citation_style_label}")
+                    st.code(citation_text)
+                    citation_file_name = re.sub(
+                        r"[^A-Za-z0-9._-]+",
+                        "-",
+                        selected_paper.get("title") or "citation",
+                    ).strip("-")
+                    with st.expander("エクスポート"):
                         st.download_button(
-                            "テキスト",
-                            data=citation_text.encode("utf-8"),
+                            "引用テキスト", data=citation_text.encode("utf-8"),
                             file_name=f"{citation_file_name or 'citation'}-{citation_style}.txt",
-                            mime="text/plain",
-                            key=f"detail_citation_download_{selected_paper['id']}",
-                            use_container_width=True,
+                            mime="text/plain", key=f"detail_citation_download_{selected_paper['id']}",
                         )
-                    bibtex_text = make_bibtex_entry(selected_paper)
-                    with export_col2:
-                        st.download_button(
-                            "BibTeX",
-                            data=bibtex_text.encode("utf-8"),
-                            file_name=f"{citation_file_name or 'citation'}.bib",
-                            mime="application/x-bibtex",
-                            key=f"detail_bibtex_download_{selected_paper['id']}",
-                            use_container_width=True,
-                        )
-                    ris_text = make_ris_entry(selected_paper)
-                    with export_col3:
-                        st.download_button(
-                            "RIS",
-                            data=ris_text.encode("utf-8"),
-                            file_name=f"{citation_file_name or 'citation'}.ris",
-                            mime="application/x-research-info-systems",
-                            key=f"detail_ris_download_{selected_paper['id']}",
-                            use_container_width=True,
-                        )
-                    preview_tab1, preview_tab2 = st.tabs(["BibTeX", "RIS"])
-                    with preview_tab1:
-                        st.code(bibtex_text, language="bibtex")
-                    with preview_tab2:
-                        st.code(ris_text)
+                        render_checked_exports([selected_paper], key_prefix=f"{user_id}_detail")
+                        with st.expander("BibTeX・RISをプレビュー", on_change="rerun", key="detail_export_preview") as preview:
+                            if preview.open:
+                                st.code(make_bibtex_entry(selected_paper), language="bibtex")
+                                st.code(make_ris_entry(selected_paper))
 
             with edit_tab:
-                render_paper_edit_form(
-                    selected_paper,
-                    user_id,
-                    collections=collections,
-                    collection_label_by_id=collection_label_by_id,
-                    collection_id_by_label=collection_id_by_label,
-                    key_prefix="detail",
-                )
-                render_paper_delete_control(
-                    selected_paper,
-                    user_id,
-                    key_prefix="detail",
-                )
-
+                if edit_tab.open:
+                    render_paper_edit_form(
+                        selected_paper,
+                        user_id,
+                        collections=collections,
+                        collection_label_by_id=collection_label_by_id,
+                        collection_id_by_label=collection_id_by_label,
+                        key_prefix="detail",
+                    )
+                    render_paper_delete_control(
+                        selected_paper,
+                        user_id,
+                        key_prefix="detail",
+                    )
 
 elif menu == "PDF読書":
     user_id = get_current_user_id()
-    render_section_header(
-        "PDF読書",
-        "PDF付き文献だけを選び、ページ表示・読書メモ・引用予定メモを一画面で扱います。",
-    )
     try:
-        result = fetch_user_papers(
-            supabase,
-            user_id,
-            columns=(
-                "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-                "pages, publisher, item_type, status, notes, pdf_path, supporting_path, display_order"
-            ),
-        )
-        pdf_papers = [paper for paper in (result.data or []) if has_attachment_path(paper.get("pdf_path"))]
+        pdf_papers = [
+            paper for paper in fetch_list_records_cached(user_id) if has_attachment_path(paper.get("pdf_path"))
+        ]
     except Exception:
         logger.exception("Failed to fetch papers for PDF reading")
         st.error("PDF付き文献を取得できませんでした。")
         st.stop()
 
+    requested_pdf = st.session_state.pop("requested_pdf", None)
+    if requested_pdf and not any(str(p["id"]) == requested_pdf for p in pdf_papers):
+        st.warning("指定のPDFが見つかりません。添付ファイルを確認してください。")
+        st.stop()
     if not pdf_papers:
         st.write("PDF付き文献はまだありません。一覧または詳細の編集タブからPDFを追加できます。")
     else:
-        pdf_metric_col1, pdf_metric_col2, pdf_metric_col3 = st.columns(3)
-        with pdf_metric_col1:
-            render_kpi("PDF付き文献", f"{len(pdf_papers)}件")
-        with pdf_metric_col2:
-            render_kpi(
-                "読書中",
-                f"{sum(1 for paper in pdf_papers if (paper.get('status') or '') == '読書中')}件",
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.subheader("PDF読書", width="content")
+            st.caption(
+                f"PDF {len(pdf_papers)}件　・　読書中 {sum(p.get('status') == '読書中' for p in pdf_papers)}件"
+                f"　・　引用予定 {sum(p.get('status') == '引用予定' for p in pdf_papers)}件"
             )
-        with pdf_metric_col3:
-            render_kpi(
-                "引用予定",
-                f"{sum(1 for paper in pdf_papers if (paper.get('status') or '') == '引用予定')}件",
-            )
-        read_filter_col, sort_col = st.columns([1, 1])
-        with read_filter_col:
-            reading_filter = st.selectbox(
-                "読書ステータス",
-                ["すべて"] + READING_STATUSES,
-                key="pdf_reading_status_filter",
-            )
-        with sort_col:
-            pdf_sort = st.selectbox(
-                "並び替え",
-                SORT_OPTIONS,
-                key="pdf_reading_sort",
-            )
+            with st.popover("絞り込み", icon=":material/filter_list:"):
+                reading_filter = st.selectbox(
+                    "読書ステータス", ["すべて"] + READING_STATUSES, key="pdf_reading_status_filter",
+                )
+                pdf_sort = st.selectbox("並び替え", SORT_OPTIONS, key="pdf_reading_sort")
         if reading_filter != "すべて":
             pdf_papers = [
                 paper for paper in pdf_papers if (paper.get("status") or "") == reading_filter
@@ -4723,29 +4512,10 @@ elif menu == "PDF読書":
                 )
 
             selected_pdf_paper_id = st.selectbox(
-                "読む文献",
-                paper_ids,
-                format_func=format_pdf_reading_option,
-                key="pdf_reading_selected_paper_id",
+                "読む文献", paper_ids, format_func=format_pdf_reading_option,
+                key="pdf_reading_selected_paper_id", label_visibility="collapsed",
             )
             selected_pdf_paper = paper_by_id[selected_pdf_paper_id]
-            render_section_header(
-                selected_pdf_paper.get("title") or "無題",
-                f"{selected_pdf_paper.get('journal') or '雑誌未設定'} / {selected_pdf_paper.get('year') or '-'}",
-            )
-            reading_toolbar_col1, reading_toolbar_col2 = st.columns([3, 1])
-            with reading_toolbar_col1:
-                st.caption(
-                    f"読書ステータス: {selected_pdf_paper.get('status') or '未設定'}"
-                )
-            with reading_toolbar_col2:
-                with st.popover("読書情報・メモ", use_container_width=True):
-                    st.caption("ステータス、基本メモ、読書メモ、引用予定をまとめて編集します。")
-                    render_reading_workflow(
-                        selected_pdf_paper,
-                        user_id,
-                        key_prefix="pdf_reading_workflow",
-                    )
             render_paper_pdf_preview(
                 selected_pdf_paper,
                 key_prefix="pdf_reading",
@@ -4764,7 +4534,7 @@ elif menu == "インポート":
         user_id,
         columns=(
             "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-            "pages, publisher, status, notes, pdf_path"
+            "pages, publisher, status, notes, pdf_path, updated_at"
         ),
     )
     existing_records = existing_result.data or []
@@ -4997,100 +4767,84 @@ elif menu == "コレクション":
     user_id = get_current_user_id()
     st.header("コレクション")
 
-    try:
-        collections_result = fetch_user_collections(supabase, user_id)
-        collections = collections_result.data or []
-    except Exception:
-        logger.exception("Failed to fetch collections")
-        st.error("コレクションを取得できませんでした。時間をおいてもう一度お試しください。")
-        st.stop()
-
-    with st.form("new_collection_form"):
-        collection_name = st.text_input("新しいコレクション名")
-        submitted = st.form_submit_button("作成")
-        if submitted:
+    tree, memberships = library_folders(user_id)
+    with st.form("new_collection_form", clear_on_submit=True):
+        name_col, parent_col = st.columns(2)
+        collection_name = name_col.text_input("新しいコレクション名")
+        parent = parent_col.selectbox(
+            "親コレクション", tree.parent_options(), format_func=lambda k: tree.paths.get(k, "最上位"),
+            key="new_collection_parent",
+        )
+        if st.form_submit_button("作成"):
             try:
-                create_collection(supabase, user_id, collection_name)
+                create_collection(supabase, user_id, collection_name, parent)
                 clear_library_caches()
-                st.success("コレクションを作成しました")
+                st.session_state["post_action_success"] = "コレクションを作成しました。"
                 st.rerun()
+            except ValueError as error:
+                st.error(str(error))
             except Exception:
                 logger.exception("Failed to create collection")
-                st.error("コレクションを作成できませんでした。同じ名前がないか確認してください。")
+                st.error("コレクションを作成できませんでした。")
 
-    if not collections:
+    if not tree.rows:
         st.write("コレクションはまだありません。")
     else:
-        collection_counts = fetch_collection_counts(
-            supabase,
-            [collection["id"] for collection in collections],
+        all_records = fetch_list_records_cached(user_id)
+        counts = visible_counts(all_records, memberships)
+        folder_id = st.selectbox(
+            "表示するコレクション", list(tree.paths),
+            format_func=lambda k: f"{tree.paths[k]}（直下 {counts[k]}件）",
+            key="collection_folder_id",
         )
-        collection_options = {
-            (
-                f"{collection.get('name') or '無題'} "
-                f"({collection_counts.get(collection['id'], 0)}件)"
-            ): collection
-            for collection in collections
-        }
-        selected_label = st.selectbox("表示するコレクション", list(collection_options.keys()))
-        selected_collection = collection_options[selected_label]
-
-        with st.expander("コレクションを編集"):
-            with st.form(f"edit_collection_{selected_collection['id']}"):
+        selected_label = tree.paths[folder_id]
+        selected_collection = tree.rows[folder_id]
+        with st.expander("名前・移動先を編集"):
+            parent_options = tree.parent_options(folder_id)
+            with st.form(f"edit_collection_{folder_id}"):
                 edited_name = st.text_input(
-                    "コレクション名",
-                    value=selected_collection.get("name") or "",
+                    "コレクション名", value=selected_collection["name"], key=f"edit_name_{folder_id}",
                 )
-                submitted = st.form_submit_button("名前を保存")
-                if submitted:
+                destination = st.selectbox(
+                    "移動先", parent_options, format_func=lambda k: tree.paths.get(k, "最上位"),
+                    index=parent_options.index(selected_collection.get("parent_id")),
+                    key=f"parent_{folder_id}",
+                )
+                if st.form_submit_button("変更を保存"):
                     try:
-                        update_collection(
-                            supabase,
-                            user_id,
-                            selected_collection["id"],
-                            edited_name,
-                        )
+                        update_collection(supabase, user_id, folder_id, edited_name, parent_id=destination)
                         clear_library_caches()
-                        st.success("コレクション名を更新しました")
+                        st.session_state["post_action_success"] = "コレクションを更新しました。"
                         st.rerun()
+                    except ValueError as error:
+                        st.error(str(error))
                     except Exception:
                         logger.exception("Failed to update collection")
-                        st.error("コレクション名を更新できませんでした。")
+                        st.error("コレクションを更新できませんでした。")
 
-            st.caption("削除しても論文本体は残ります。コレクションへの所属だけが削除されます。")
-            delete_confirm = st.text_input(
-                "削除する場合はコレクション名を入力",
-                key=f"delete_collection_confirm_{selected_collection['id']}",
-            )
-            if st.button("コレクションを削除", key=f"delete_collection_{selected_collection['id']}"):
-                if delete_confirm != (selected_collection.get("name") or ""):
-                    st.error("確認用のコレクション名が一致しません。")
-                else:
+            if tree.children[folder_id]:
+                st.caption("削除するには先に子コレクションを移動してください。")
+            else:
+                delete_confirm = st.text_input(
+                    "削除する場合はコレクション名を入力（文献は残ります）",
+                    key=f"delete_collection_confirm_{folder_id}",
+                )
+                if st.button(
+                    "コレクションを削除", key=f"delete_collection_{folder_id}",
+                    disabled=delete_confirm != selected_collection["name"],
+                ):
                     try:
-                        delete_collection(supabase, user_id, selected_collection["id"])
+                        delete_collection(supabase, user_id, folder_id)
                         clear_library_caches()
-                        st.success("コレクションを削除しました")
+                        st.session_state["post_action_success"] = "コレクションを削除しました。"
                         st.rerun()
+                    except ValueError as error:
+                        st.error(str(error))
                     except Exception:
                         logger.exception("Failed to delete collection")
                         st.error("コレクションを削除できませんでした。")
 
-        try:
-            papers = fetch_papers_for_collection(
-                supabase,
-                user_id,
-                selected_collection["id"],
-                columns=(
-                    "id, item_id, title, authors, journal, year, doi, url, volume, "
-                    "issue, pages, publisher, item_type, status, notes, pdf_path, "
-                    "supporting_path, display_order"
-                ),
-            )
-        except Exception:
-            logger.exception("Failed to fetch collection papers")
-            st.error("このコレクションの文献を取得できませんでした。")
-            st.stop()
-
+        papers = collection_scope(tree, memberships, all_records, selected_label, "collections")
         collection_keyword = st.text_input(
             "コレクション内検索",
             key=f"collection_search_{selected_collection['id']}",
@@ -5164,12 +4918,9 @@ elif menu == "コレクション":
                     mime="text/csv",
                 )
             with export_col2:
-                st.download_button(
-                    "表示中の文献をWord出力",
-                    data=export_to_word_bytes(visible_papers),
-                    file_name=f"{safe_collection_name}_references.docx",
-                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
+                with st.popover("書誌情報をエクスポート", key="collection_export", on_change="rerun") as export_panel:
+                    if export_panel.open:
+                        render_checked_exports(visible_papers, key_prefix=f"{user_id}_collection_{selected_collection['id']}")
 
             tag_map = get_tag_map_for_papers(supabase, visible_papers)
             citation_usage_map = get_citation_usage_map_for_display(user_id, visible_papers)
@@ -5195,24 +4946,28 @@ elif menu == "重複確認":
         user_id,
         columns=(
             "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-            "pages, publisher, item_type, status, notes, pdf_path, supporting_path"
+            "pages, publisher, item_type, status, notes, pdf_path, supporting_path, updated_at"
         ),
     )
     papers = result.data or []
     duplicate_groups = find_duplicate_paper_groups(papers)
-    quality_candidate_count = 0
+    quality_rows = []
     for paper in papers:
-        normalized_authors = normalize_author_list_compat(paper.get("authors"))
-        normalized_journal = normalize_journal_title_compat(paper.get("journal"))
-        if (
-            normalized_authors
-            and normalized_authors != (paper.get("authors") or "")
-        ) or (
-            normalized_journal
-            and normalized_journal != (paper.get("journal") or "")
-        ):
-            quality_candidate_count += 1
-
+        proposed = normalization_proposal(paper)
+        if not proposed:
+            continue
+        quality_rows.append({
+            "id": paper["id"],
+            "タイトル": paper.get("title") or "無題",
+            "変更項目": " / ".join(key for key, field in (("著者", "authors"), ("雑誌名", "publication_title"))
+                                if field in proposed),
+            "現在の著者": paper.get("authors") or "",
+            "正規化著者": "; ".join(paper_utils_module.normalize_bibtex_authors(proposed["authors"]))
+            if "authors" in proposed else paper.get("authors") or "",
+            "現在の雑誌": paper.get("journal") or "",
+            "正規化雑誌": proposed.get("publication_title") or paper.get("journal") or "",
+        })
+    quality_candidate_count = len(quality_rows)
     quality_metric1, quality_metric2, quality_metric3 = st.columns(3)
     with quality_metric1:
         render_kpi("重複候補", f"{len(duplicate_groups)}件")
@@ -5222,33 +4977,12 @@ elif menu == "重複確認":
         render_kpi("対象文献", f"{len(papers)}件")
 
     with st.expander("データ品質チェック", expanded=quality_candidate_count > 0):
-        quality_rows = []
-        for paper in papers:
-            normalized_authors = normalize_author_list_compat(paper.get("authors"))
-            normalized_journal = normalize_journal_title_compat(paper.get("journal"))
-            changes = []
-            if normalized_authors and normalized_authors != (paper.get("authors") or ""):
-                changes.append("著者")
-            if normalized_journal and normalized_journal != (paper.get("journal") or ""):
-                changes.append("雑誌名")
-            if changes:
-                quality_rows.append(
-                    {
-                        "id": paper.get("id"),
-                        "タイトル": paper.get("title") or "無題",
-                        "変更項目": " / ".join(changes),
-                        "現在の著者": paper.get("authors") or "",
-                        "正規化著者": normalized_authors,
-                        "現在の雑誌": paper.get("journal") or "",
-                        "正規化雑誌": normalized_journal,
-                    }
-                )
-
         if not quality_rows:
             st.write("著者名・雑誌名の正規化候補はありません。")
         else:
             st.caption("著者名は「姓, 名」形式、雑誌名は既知の略称を正式名へ寄せます。")
             quality_df = pd.DataFrame(quality_rows)
+            quality_version = hashlib.sha256(json.dumps(quality_rows, sort_keys=True).encode()).hexdigest()
             edited_quality_df = st.data_editor(
                 quality_df.assign(適用=False),
                 hide_index=True,
@@ -5262,38 +4996,17 @@ elif menu == "重複確認":
                     "現在の雑誌",
                     "正規化雑誌",
                 ],
-                key="quality_normalization_editor",
+                key=f"quality_normalization_editor_{quality_version}",
             )
             if st.button("選択した正規化を適用", key="apply_quality_normalization"):
-                updated_count = 0
-                paper_by_id = {str(paper.get("id")): paper for paper in papers}
-                for row in edited_quality_df.to_dict(orient="records"):
-                    if not row.get("適用"):
-                        continue
-                    paper = paper_by_id.get(str(row.get("id")))
-                    if not paper:
-                        continue
-                    update_existing_paper_from_import(
-                        paper,
-                        {
-                            "title": paper.get("title") or "",
-                            "authors": row.get("正規化著者") or paper.get("authors") or "",
-                            "journal": row.get("正規化雑誌") or paper.get("journal") or "",
-                            "year": paper.get("year") or 0,
-                            "doi": normalize_doi(paper.get("doi")),
-                            "url": normalize_url(paper.get("url")) or "",
-                            "volume": paper.get("volume") or "",
-                            "issue": paper.get("issue") or "",
-                            "pages": paper.get("pages") or "",
-                            "publisher": paper.get("publisher") or "",
-                        },
-                        user_id,
+                selected = {str(row["id"]) for row in edited_quality_df.to_dict(orient="records") if row.get("適用")}
+                targets = [paper for paper in papers if str(paper["id"]) in selected]
+                if targets:
+                    run_bulk_action(
+                        targets, lambda paper: apply_normalization(supabase, user_id, paper), "書誌情報の正規化",
                     )
-                    updated_count += 1
-                clear_library_caches()
-                st.success(f"{updated_count}件を正規化しました。")
-                st.rerun()
-
+                else:
+                    st.warning("正規化する文献を選んでください。")
     with st.expander("統合履歴・復元", expanded=False):
         try:
             merge_backups = fetch_duplicate_merge_backups(supabase, user_id, limit=50)
@@ -5573,6 +5286,13 @@ elif menu == "重複確認":
                     else:
                         try:
                             keeper = paper_by_label[keeper_label]
+                            for label in [keeper_label, *merge_labels]:
+                                selected = paper_by_label[label]
+                                if selected.get("item_id"):
+                                    read_item(
+                                        supabase, user_id, selected["item_id"],
+                                        expected_version=selected.get("updated_at"),
+                                    )
                             citation_updates = 0
                             backup_ids = []
                             merge_group_id = str(uuid.uuid4())
@@ -5594,15 +5314,18 @@ elif menu == "重複確認":
                                 f"バックアップ: {len(backup_ids)}件"
                             )
                             st.rerun()
+                        except LibraryConflict as error:
+                            clear_library_caches()
+                            st.warning(str(error))
                         except ValueError as error:
                             st.error(str(error))
                         except Exception:
                             logger.exception("Failed to merge duplicate papers")
                             st.error("統合できませんでした。対象文献を確認して、もう一度お試しください。")
 
-                st.subheader("削除")
+                st.subheader("ゴミ箱に移動")
                 delete_labels = st.multiselect(
-                    "削除する文献",
+                    "移動する文献",
                     list(paper_by_label.keys()),
                     key=f"delete_targets_{index}",
                 )
@@ -5610,7 +5333,7 @@ elif menu == "重複確認":
                     "削除する場合は「削除」と入力",
                     key=f"delete_confirm_{index}",
                 )
-                if st.button("確認して削除", key=f"delete_button_{index}"):
+                if st.button("ゴミ箱に移動", key=f"delete_button_{index}"):
                     if delete_confirm != "削除":
                         st.error("確認文字列が一致しません。")
                     elif not delete_labels:
@@ -5640,30 +5363,22 @@ elif menu == "重複確認":
                                     + ", ".join(blocked)
                                 )
                             else:
-                                storage_errors = []
-                                for label in delete_labels:
-                                    delete_result = delete_paper(
-                                        supabase,
-                                        user_id,
-                                        paper_by_label[label],
-                                    )
-                                    storage_errors.extend(
-                                        delete_result.get("storage_errors", [])
+                                moved = 0
+                                try:
+                                    for label in delete_labels:
+                                        delete_paper(supabase, user_id, paper_by_label[label])
+                                        moved += 1
+                                    st.session_state["post_action_success"] = f"{moved}件をゴミ箱に移動しました。"
+                                except Exception:
+                                    logger.exception("Failed to move duplicate papers to trash")
+                                    st.session_state["post_action_warning"] = (
+                                        f"{moved}/{len(delete_labels)}件を移動後に処理を中止しました。ゴミ箱をご確認ください。"
                                     )
                                 clear_library_caches()
-                                st.session_state["post_action_success"] = "選択した文献を削除しました。"
-                                if storage_errors:
-                                    logger.warning(
-                                        "Failed to delete storage files after duplicate deletion: %s",
-                                        storage_errors,
-                                    )
-                                    st.session_state["post_action_warning"] = (
-                                        "文献は削除しましたが、一部の添付ファイルが残っている可能性があります。"
-                                    )
                                 st.rerun()
                         except Exception:
-                            logger.exception("Failed to delete duplicate papers")
-                            st.error("削除できませんでした。時間をおいてもう一度お試しください。")
+                            logger.exception("Failed to check duplicate paper references")
+                            st.error("Word引用を確認できないため、ゴミ箱への移動を中止しました。")
 
 
 elif menu == "文書引用":

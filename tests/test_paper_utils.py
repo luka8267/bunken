@@ -235,7 +235,10 @@ class PaperUtilsCollectionTests(unittest.TestCase):
             "id": "i", "user_id": "u", "updated_at": "now", "extra": {"source": "a"},
         }]})
         paper_utils.update_reading_status(db, "u", {"id": "p", "item_id": "i", "notes": "stale"}, "読了")
-        self.assertIn(("items", "update", {"extra": {"source": "a", "legacy_status": "読了"}}), db.calls)
+        fields = next(call[2] for call in db.calls if call[:2] == ("items", "update"))
+        self.assertEqual(fields["extra"], {"source": "a", "legacy_status": "読了"})
+        self.assertEqual(set(fields), {"extra", "updated_at"})
+        self.assertNotEqual(fields["updated_at"], "now")
         self.assertIn(("items", "eq", "updated_at", "now"), db.calls)
         with self.assertRaises(RuntimeError):
             paper_utils.update_reading_status(db, "other", {"item_id": "i"}, "未読")
@@ -912,7 +915,10 @@ ER  -
         self.assertFalse(any(call[0] == "creators" for call in supabase.calls))
 
     def test_metadata_edit_can_clear_optional_fields(self):
-        supabase = FakeSupabase({"items": [{"id": "i1", "user_id": "u1", "extra": {}}]})
+        supabase = FakeSupabase({
+            "items": [{"id": "i1", "user_id": "u1", "extra": {}}],
+            "creators": [{"item_id": "i1", "creator_type": "author", "position": 1, "literal_name": "Alice"}],
+        })
         update_paper_details(supabase, "u1", "p1", "未読", "note", item_id="i1", authors="", journal="", year="")
         fields = next(call[2] for call in supabase.calls if call[:2] == ("items", "update"))
         self.assertIsNone(fields["year"])

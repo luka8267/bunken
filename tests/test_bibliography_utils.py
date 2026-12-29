@@ -1,5 +1,4 @@
 import copy
-import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -24,8 +23,12 @@ class MemoryQuery:
         self.db, self.table = db, table
         self.filters, self.operation, self.payload, self.columns = [], "select", None, "*"
 
-    def select(self, columns):
+    def select(self, columns, *, count=None):
         self.columns = columns
+        return self
+
+    def range(self, start, end):
+        self.window = slice(start, end + 1)
         return self
 
     def eq(self, column, value):
@@ -79,7 +82,7 @@ class MemoryQuery:
             targets = rows
         if self.columns != "*":
             targets = [{key: row.get(key) for key in self.columns.split(",")} for row in targets]
-        return SimpleNamespace(data=copy.deepcopy(targets))
+        return SimpleNamespace(data=copy.deepcopy(targets[getattr(self, "window", slice(None))]), count=len(targets))
 
 
 class MemoryDB:

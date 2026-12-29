@@ -14,11 +14,11 @@ from urllib.parse import quote
 import requests
 
 import paper_utils as papers
+from library_protection import read_author_rows, read_item, write_item
 
 
 FIELDS = ("title", "authors", "journal", "year", "doi", "volume", "issue", "pages", "publisher")
 ITEM_FIELDS = {field: ("publication_title" if field == "journal" else field) for field in FIELDS if field != "authors"}
-CREATOR_COLUMNS = "id,item_id,creator_type,first_name,last_name,literal_name,position"
 
 
 class _TitleText(HTMLParser):
@@ -146,7 +146,7 @@ def _item_snapshot(supabase, user_id, item_id):
     result = supabase.table("items").select("id,user_id,updated_at," + ",".join(ITEM_FIELDS.values())).eq("id", item_id).eq("user_id", user_id).limit(1).execute()
     if not result.data:
         raise ValueError("対象文献の所有権を確認できません。")
-    authors = supabase.table("creators").select(CREATOR_COLUMNS).eq("item_id", item_id).eq("creator_type", "author").order("position").execute().data or []
+    authors = read_author_rows(supabase, item_id)
     return {"item": result.data[0], "authors": authors}
 
 
@@ -192,16 +192,14 @@ def read_backup(supabase, user_id, path):
     return json.loads(supabase.storage.from_(papers.BUCKET_NAME).download(path))
 
 
-def _write_authors(supabase, item_id, authors):
+def author_rows(authors):
     rows = []
-    for position, author in enumerate(authors, 1):
-        rows.append({"item_id": item_id, "creator_type": "author", "position": position,
-                     "first_name": author.get("given") or None, "last_name": author.get("family") or None,
+    for author in authors:
+        rows.append({"first_name": author.get("given") or None, "last_name": author.get("family") or None,
                      "literal_name": author.get("literal") or None})
     if not rows:
         raise ValueError("著者情報が空のため更新を中止しました。")
-    supabase.table("creators").upsert(rows, on_conflict="item_id,creator_type,position").execute()
-    supabase.table("creators").delete().eq("item_id", item_id).eq("creator_type", "author").gt("position", len(rows)).execute()
+    return rows
 
 
 def apply_backup(supabase, user_id, backup):
@@ -216,16 +214,9 @@ def apply_backup(supabase, user_id, backup):
             if _fingerprint(current) != _fingerprint(entry["before"]):
                 raise ValueError("変更前の情報が一致しないためスキップしました。")
             fields = {ITEM_FIELDS[k]: v for k, v in entry["changes"].items() if k in ITEM_FIELDS}
-            # Even an authors-only change takes an optimistic lock on the owning item.
-            if not fields:
-                fields = {"title": current["item"]["title"]}
-            query = supabase.table("items").update(fields).eq("id", entry["item_id"]).eq("user_id", user_id)
-            if current["item"].get("updated_at"):
-                query = query.eq("updated_at", current["item"]["updated_at"])
-            if not query.execute().data:
-                raise ValueError("文献が変更されたか、更新権限がありません。")
-            if "authors" in entry["changes"]:
-                _write_authors(supabase, entry["item_id"], entry["candidate"]["author_list"])
+            item = read_item(supabase, user_id, entry["item_id"], expected_version=current["item"].get("updated_at"))
+            authors = author_rows(entry["candidate"]["author_list"]) if "authors" in entry["changes"] else None
+            write_item(supabase, item, fields, authors=authors, source="DOI一括更新")
             outcomes.append({"item_id": entry["item_id"], "status": "更新済み"})
         except Exception as error:
             outcomes.append({"item_id": entry["item_id"], "status": "未完了・要確認", "error": str(error)})
@@ -257,25 +248,9 @@ def restore_backup(supabase, user_id, backup):
     for entry, current_entry in zip(entries, current_backup["entries"]):
         before = entry["before"]
         fields = {ITEM_FIELDS[field]: before["item"].get(ITEM_FIELDS[field]) for field in entry["changes"] if field in ITEM_FIELDS}
-        if not fields:
-            fields = {"title": current_entry["before"]["item"]["title"]}
-        query = supabase.table("items").update(fields).eq("id", entry["item_id"]).eq("user_id", user_id)
-        if current_entry["before"]["item"].get("updated_at"):
-            query = query.eq("updated_at", current_entry["before"]["item"]["updated_at"])
-        result = query.execute()
-        if not result.data:
-            raise ValueError("復元先を更新できませんでした。")
-        if "authors" not in entry["changes"]:
-            results.append(entry["item_id"])
-            continue
-        authors = before["authors"]
-        if authors:
-            safe_authors = [{key: author.get(key) for key in CREATOR_COLUMNS.split(",")} for author in authors]
-            supabase.table("creators").upsert(safe_authors, on_conflict="id").execute()
-        existing = supabase.table("creators").select("id").eq("item_id", entry["item_id"]).eq("creator_type", "author").execute().data or []
-        keep = {row["id"] for row in authors}
-        remove = [row["id"] for row in existing if row["id"] not in keep]
-        if remove:
-            supabase.table("creators").delete().eq("item_id", entry["item_id"]).eq("creator_type", "author").in_("id", remove).execute()
+        item = read_item(supabase, user_id, entry["item_id"],
+                         expected_version=current_entry["before"]["item"].get("updated_at"))
+        authors = before["authors"] if "authors" in entry["changes"] else None
+        write_item(supabase, item, fields, authors=authors, source="バックアップから復元")
         results.append(entry["item_id"])
     return {"backup_path": path, "restored": results}

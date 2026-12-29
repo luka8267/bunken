@@ -4,6 +4,7 @@
 
 - [Development plan](docs/DEVELOPMENT_PLAN.md)
 - [User manual](docs/USER_MANUAL.md)
+- [Bibliography review and recovery](docs/BIBLIOGRAPHY_REVIEW.md)
 - [Operations runbook](docs/OPERATIONS_RUNBOOK.md)
 - [DB backup runbook](docs/DB_BACKUP_RUNBOOK.md)
 - [Deployment](docs/DEPLOYMENT.md)
@@ -11,15 +12,16 @@
 
 ## Current feature highlights
 
-- Zotero-style 3-pane literature management with collections, tags, smart
-  filters, bulk actions, and PDF ZIP export.
+- Three-pane library with nested collections, tags, filters, bulk actions and PDF ZIP export.
+- Recoverable trash, per-paper bibliography history, local quality diagnostics and
+  checks before Word, RIS and BibTeX downloads.
 - PDF reading workflow with page rendering, reading notes, citation-planning
-  notes, and position-linked rectangle annotations.
+  notes, position-linked annotations and full-text search with page links.
 - DOI, BibTeX, RIS, PDF, and Chrome extension imports with duplicate checks.
 - CSL citation formatting with searchable installed styles.
 - Word add-in integration for paper search, citation insertion, locator/page
-  edits, multiple-citation editing, bibliography regeneration, and document
-  citation sync.
+  edits, multiple-citation editing, integrity preview, relinking, bibliography
+  regeneration, citation sync and a separate unlinked submission copy.
 
 ## Local development
 

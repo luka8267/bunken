@@ -108,6 +108,17 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["list_bulk_selection"], ["p1"])
 
+    def test_unavailable_pdf_and_shared_urls_do_not_hide_other_cards(self):
+        app, db = self.run_library("一覧", "カード")
+        for row in db.tables["paper_items_view"]:
+            row.update(pdf_path="private/missing.pdf", url="https://example.org/shared")
+        db.storage = Mock()
+        db.storage.from_.return_value.create_signed_url.side_effect = RuntimeError("storage error")
+        app.button(key="refresh_list").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("リンク取得失敗" in c.value for c in app.caption))
+        self.assertEqual(len(app.get("link_button")), 2)
+
     def test_card_delete_requires_confirmation_and_stops_on_cited_paper(self):
         app, db = self.run_library("一覧", "カード")
         db.tables["documents"] = [{"id": "doc", "user_id": app.session_state["user_id"]}]
