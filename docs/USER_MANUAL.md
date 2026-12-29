@@ -20,6 +20,23 @@ Use `追加` to add papers by:
 Use tags and reading status when adding a paper if you already know how it
 should be organized.
 
+### Chrome / Brave extension
+
+Install the unpacked extension from the sidebar. In v0.3, open a paper and
+review its metadata before saving. A DOI change triggers a fresh lookup and
+clears file choices. Choose the article PDF and supporting PDF separately, or
+select `保存しない`. Tags and the destination collection are optional.
+
+For a registered paper, compare differences and open `文献詳細を開く` to edit
+the record. The extension adds only missing attachments or classifications;
+it does not replace existing metadata. Confirm title/year matches without a
+shared DOI before attaching anything. A failed file download does not undo the
+paper save. Open the file candidate and upload manually when needed.
+
+On PubMed and Google Scholar results, select hits, review the matches and then
+save the checked rows. Existing papers are skipped. Unverified hits require
+explicit selection. Batch import does not fetch PDF files.
+
 ## Manage the library
 
 Use `一覧` for normal library work.
@@ -28,6 +45,12 @@ Use `一覧` for normal library work.
 - Center pane: paper list and quick status changes.
 - Right pane: overview, PDF, reading notes, tags, citation export, Word usage,
   and editing.
+
+Bulk collection additions preserve previous memberships. If a collection
+cannot be loaded, retry before continuing. Deletion requires confirmation
+in both layouts and is blocked if a synced Word citation still references
+the paper or its references cannot be checked. Unsynced Word files are not
+visible to the web app; update their bibliographies first.
 
 Useful smart filters:
 
@@ -99,6 +122,11 @@ In Word:
 
 In the web app, open `文書引用` to see which Word documents use each paper and
 the text around each citation.
+
+If a cited paper was merged, use `参考文献を更新` in Word. Check the old and
+new titles before choosing `統合先に変更して参考文献を更新`. Cancel if unsure.
+If there is no unambiguous target, the document is left unchanged. Check
+the merge history in bunken before retrying.
 
 ## Export
 

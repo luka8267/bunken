@@ -190,7 +190,11 @@ def normalize_doi(doi):
     doi = normalize_json_value(doi)
     if doi is None:
         return ""
-    text = unquote(str(doi).strip())
+    raw = str(doi).strip()
+    is_url = re.match(r"^(?:https?://|(?:dx\.)?doi\.org/)", raw, re.IGNORECASE)
+    if is_url:
+        raw = re.split(r"[?#]", raw, maxsplit=1)[0]
+    text = unquote(raw)
     if not isinstance(doi, str):
         match = DOI_RE.search(text)
         return match.group(0).rstrip(").,;]") if match else ""
@@ -202,6 +206,8 @@ def normalize_doi(doi):
         match = DOI_RE.search(text)
         if match:
             text = match.group(0)
+            if re.match(r"^https?://(?:www\.)?degruyter(?:brill)?\.com/", raw, re.IGNORECASE):
+                text = re.sub(r"/html$", "", text, flags=re.IGNORECASE)
     text = text.strip().strip("<>").rstrip(").,;]")
     return text
 
@@ -300,6 +306,11 @@ def find_duplicate_paper_groups(papers):
         if len(group_papers) < 2:
             continue
 
+        if reason != "DOI" and len({
+            normalize_doi(p.get("doi")).casefold()
+            for p in group_papers if normalize_doi(p.get("doi"))
+        }) > 1:
+            continue
         duplicate_groups.append(
             {
                 "reason": reason,
@@ -342,7 +353,7 @@ def describe_duplicate_group(group):
 
     evidence = []
     score = 0
-    if reason == "DOI" or (len(dois) == 1 and dois):
+    if len(dois) == 1 and all(normalize_doi(p.get("doi")) for p in papers):
         score += 80
         evidence.append("DOIが一致")
     if len(titles) == 1 and titles:
@@ -611,19 +622,24 @@ def fetch_user_papers_by_ids(supabase, user_id, paper_ids, columns="id, title"):
 
 
 def find_existing_user_paper_by_doi(supabase, user_id, doi, columns="id, title"):
-    normalized_doi = normalize_doi(doi)
+    normalized_doi = normalize_doi(doi).casefold()
     if not normalized_doi:
         return None
 
-    try:
-        result = (
-            supabase.table(PAPER_ITEMS_VIEW)
-            .select(columns)
+    def lookup(table_name, selected):
+        # Match legacy DOI URLs and encoded terminal '+'; only exact normalized
+        # values below count as duplicates, never a longer DOI sharing a prefix.
+        search = normalized_doi.rstrip("+") or normalized_doi
+        return (
+            supabase.table(table_name)
+            .select(add_column_if_missing(selected, "doi"))
             .eq("user_id", user_id)
-            .eq("doi", normalized_doi)
-            .limit(1)
+            .ilike("doi", f"*{search}*")
             .execute()
         )
+
+    try:
+        result = lookup(PAPER_ITEMS_VIEW, columns)
     except APIError as error:
         if is_missing_metadata_column_error(error):
             fallback_columns = strip_metadata_columns(columns)
@@ -636,16 +652,12 @@ def find_existing_user_paper_by_doi(supabase, user_id, doi, columns="id, title")
                 )
         if not is_missing_relation_error(error):
             raise
-        result = (
-            supabase.table("papers")
-            .select(strip_metadata_columns(columns))
-            .eq("user_id", user_id)
-            .eq("doi", normalized_doi)
-            .limit(1)
-            .execute()
-        )
+        result = lookup("papers", strip_metadata_columns(columns))
 
-    return (result.data or [None])[0]
+    return next(
+        (row for row in result.data or [] if normalize_doi(row.get("doi")).casefold() == normalized_doi),
+        None,
+    )
 
 
 def get_next_display_order(supabase, user_id):
@@ -1097,17 +1109,43 @@ def replace_paper_id_in_document_citations(supabase, user_id, source_paper_id, t
     return updated_count
 
 
+def _reference_pages(query, size):
+    # A server-side row limit may be lower than our requested page size.
+    start = 0
+    while True:
+        result = query().order("id").range(start, start + size - 1).execute()
+        total = result.count
+        if not isinstance(result.data, list) or total is None or (not result.data and start < total):
+            raise RuntimeError("Word引用をすべて確認できませんでした。")
+        if result.data:
+            yield result.data
+        start += len(result.data)
+        if start >= total:
+            return
+
+
 def paper_has_document_citation_refs(supabase, user_id, paper_id):
     paper_ids = paper_id if isinstance(paper_id, (list, tuple, set)) else [paper_id]
-    paper_texts = {str(value) for value in paper_ids if value is not None}
-    documents_result = fetch_user_documents(supabase, user_id)
-    for document in documents_result.data or []:
-        citations_result = fetch_document_citations(supabase, document["id"])
-        for citation in citations_result.data or []:
-            for item in citation.get("citation_items") or []:
-                if not isinstance(item, dict):
-                    continue
-                if str(item.get("paperId")) in paper_texts:
+    paper_texts = {str(value) for value in paper_ids if normalize_json_value(value) is not None}
+    if not user_id or not paper_texts:
+        raise ValueError("削除対象を確認できません。")
+    documents = _reference_pages(
+        lambda: supabase.table("documents").select("id", count="exact").eq("user_id", user_id), 100
+    )
+    for page in documents:
+        document_ids = [document["id"] for document in page]
+        citations = _reference_pages(
+            lambda: supabase.table("document_citations").select("citation_items", count="exact")
+            .in_("document_id", document_ids), 500
+        )
+        for rows in citations:
+            for citation in rows:
+                items = citation.get("citation_items")
+                if not isinstance(items, list) or any(
+                    not isinstance(item, dict) or not item.get("paperId") for item in items
+                ):
+                    raise RuntimeError("Word引用の形式を確認できませんでした。")
+                if any(str(item["paperId"]) in paper_texts for item in items):
                     return True
     return False
 
@@ -1327,9 +1365,11 @@ def fetch_papers_for_collection(supabase, user_id, collection_id, columns="id, t
     ]
 
 
-def set_paper_collections(supabase, paper_id, selected_collection_ids, item_id=None):
+def set_paper_collections(supabase, paper_id, selected_collection_ids, item_id=None, *, add_only=False):
     desired_ids = set(selected_collection_ids or [])
     current_ids = set(fetch_paper_collection_ids(supabase, paper_id, item_id))
+    if add_only:
+        desired_ids.update(current_ids)
     table_name = "collection_items" if item_id else "collection_papers"
     id_column = "item_id" if item_id else "paper_id"
     record_id = item_id or paper_id
@@ -1648,11 +1688,11 @@ def item_update_to_view_fields(update_fields):
 
 
 def is_item_backed_paper(row):
-    return bool(row.get("item_id"))
+    return bool(normalize_json_value(row.get("item_id")))
 
 
 def get_paper_reference_ids(row):
-    values = [row.get("id"), row.get("item_id")]
+    values = [normalize_json_value(row.get(key)) for key in ("id", "item_id")]
     return [value for value in values if value is not None]
 
 
@@ -2171,6 +2211,10 @@ def merge_duplicate_paper(
     merge_group_id=None,
     preferred_fields=None,
 ):
+    keeper_doi = normalize_doi(keeper.get("doi")).casefold()
+    duplicate_doi = normalize_doi(duplicate.get("doi")).casefold()
+    if keeper_doi and duplicate_doi and keeper_doi != duplicate_doi:
+        raise ValueError("DOIが異なるため統合できません。書誌情報を確認してください。")
     merge_group_id = merge_group_id or str(uuid.uuid4())
     if is_item_backed_paper(keeper) or is_item_backed_paper(duplicate):
         if not is_item_backed_paper(keeper) or not is_item_backed_paper(duplicate):
@@ -3254,6 +3298,32 @@ def normalize_paper_metadata_edit(title=None, authors=None, journal=None, year=N
     return fields
 
 
+def update_reading_status(supabase, user_id, paper, status):
+    if status not in READING_STATUSES:
+        raise ValueError("読書ステータスが不正です。")
+    item_id = normalize_json_value(paper.get("item_id"))
+    if item_id:
+        current = (
+            supabase.table("items").select("extra, updated_at")
+            .eq("id", item_id).eq("user_id", user_id).limit(1).execute()
+        ).data
+        if not current:
+            raise RuntimeError("対象文献を確認できません。")
+        extra = {**(current[0].get("extra") or {}), "legacy_status": status}
+        result = (
+            supabase.table("items").update({"extra": extra})
+            .eq("id", item_id).eq("user_id", user_id)
+            .eq("updated_at", current[0]["updated_at"]).execute()
+        )
+    else:
+        result = (
+            supabase.table("papers").update({"status": status})
+            .eq("id", paper["id"]).eq("user_id", user_id).execute()
+        )
+    if not result.data:
+        raise RuntimeError("文献が変更されたため更新できません。")
+
+
 def update_paper_details(
     supabase,
     user_id,
@@ -3466,7 +3536,15 @@ def update_paper_files(
     )
 
 
+class CitedPaperError(ValueError):
+    pass
+
+
 def delete_paper(supabase, user_id, row, delete_files=True):
+    if not user_id or not row.get("id"):
+        raise ValueError("削除対象を確認できません。")
+    if paper_has_document_citation_refs(supabase, user_id, get_paper_reference_ids(row)):
+        raise CitedPaperError("Word引用で使われている文献は削除できません。先に引用を削除または統合してください。")
     if is_item_backed_paper(row):
         return delete_item_backed_paper(supabase, user_id, row, delete_files=delete_files)
 

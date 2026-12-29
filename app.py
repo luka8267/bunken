@@ -56,6 +56,7 @@ import paper_utils as paper_utils_module  # noqa: E402
 # Refresh an older cached module when Streamlit hot-reloads this release.
 if any(not hasattr(paper_utils_module, name) for name in (
     "normalize_paper_metadata_edit", "normalize_publication_pages", "attach_author_lists",
+    "CitedPaperError", "update_reading_status",
 )):
     import importlib
 
@@ -864,7 +865,7 @@ def clear_library_caches():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def build_chrome_extension_zip(package_version="0.2.16"):
+def build_chrome_extension_zip(package_version="0.3.0"):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for file_name in CHROME_EXTENSION_FILES:
@@ -924,13 +925,39 @@ def open_list_paper(record_id):
     st.session_state["list_selected_paper_id"] = str(record_id)
 
 
-def toggle_bulk_selection(label):
-    selected_labels = list(st.session_state.get("list_bulk_selection", []))
-    if label in selected_labels:
-        selected_labels.remove(label)
+def toggle_bulk_selection(record_id):
+    selected_ids = list(st.session_state.get("list_bulk_selection", []))
+    if record_id in selected_ids:
+        selected_ids.remove(record_id)
     else:
-        selected_labels.append(label)
-    st.session_state["list_bulk_selection"] = selected_labels
+        selected_ids.append(record_id)
+    st.session_state["list_bulk_selection"] = selected_ids
+
+
+def stop_collection_load():
+    st.error("コレクションを読み込めませんでした。対象文献を確認できないため操作を停止しました。")
+    if st.button("再読み込み", key="retry_collection_load"):
+        clear_library_caches()
+        st.rerun()
+    st.stop()
+
+
+def run_bulk_action(records, operation, label):
+    completed = 0
+    try:
+        for record in records:
+            operation(record)
+            completed += 1
+    except Exception:
+        logger.exception("Bulk action failed: %s", label)
+        st.session_state["post_action_warning"] = (
+            f"{label}を途中で停止しました。完了 {completed}/{len(records)}件。"
+            "最後に処理した文献を確認してから再実行してください。"
+        )
+    else:
+        st.session_state["post_action_success"] = f"{label}が完了しました（{completed}件）。"
+    clear_library_caches()
+    st.rerun()
 
 
 def clean_optional_id(value):
@@ -1434,7 +1461,8 @@ def render_paper_edit_form(
             )
         except Exception:
             logger.exception("Failed to fetch paper collections")
-            current_collection_ids = []
+            st.error("現在のコレクションを確認できません。再読み込みしてから編集してください。")
+            return
         selected_collection_labels = st.multiselect(
             "コレクション",
             options=list(collection_id_by_label.keys()),
@@ -1528,7 +1556,9 @@ def render_paper_edit_form(
                     supporting_path=new_supporting_path,
                     item_id=item_id,
                 )
-            if collections:
+            if collections and set(current_collection_ids) != {
+                collection_id_by_label[label] for label in selected_collection_labels
+            }:
                 set_paper_collections(
                     supabase,
                     row_dict["id"],
@@ -1573,15 +1603,7 @@ def render_paper_delete_control(paper, user_id, key_prefix="paper"):
             disabled=confirm != "削除",
             use_container_width=True,
         ):
-            reference_ids = [
-                value
-                for value in (paper_id, clean_optional_id(row_dict.get("item_id")))
-                if value is not None
-            ]
             try:
-                if paper_has_document_citation_refs(supabase, user_id, reference_ids):
-                    st.error("Word引用で使われている文献は削除できません。先に引用を削除または統合してください。")
-                    return
                 delete_result = delete_paper(supabase, user_id, row_dict)
                 clear_library_caches()
                 st.session_state["post_action_success"] = "文献を削除しました。"
@@ -1597,6 +1619,8 @@ def render_paper_delete_control(paper, user_id, key_prefix="paper"):
                     if str(st.session_state.get(key, "")) == str(paper_id):
                         st.session_state.pop(key, None)
                 st.rerun()
+            except paper_utils_module.CitedPaperError as error:
+                st.error(str(error))
             except Exception:
                 logger.exception("Failed to delete paper")
                 st.error("削除できませんでした。時間をおいてもう一度お試しください。")
@@ -2654,18 +2678,23 @@ def find_import_duplicate_details(candidate, existing_records):
     candidate_doi = normalize_doi(candidate.get("doi")).casefold()
     candidate_title = normalize_title_for_match(candidate.get("title"))
     candidate_year = normalize_import_year(candidate.get("year"))
+    doi_matches = []
+    title_matches = []
     for record in existing_records:
         record_doi = normalize_doi(record.get("doi")).casefold()
         if candidate_doi and record_doi == candidate_doi:
             title = record.get("title") or "無題"
-            return {
+            doi_matches.append({
                 "label": f"登録済みの可能性が高い: DOI一致: {title}",
                 "match_type": "DOI",
                 "confidence": "高",
                 "existing_id": str(record.get("id") or ""),
                 "existing_title": title,
                 "existing_year": record.get("year") or "",
-            }
+            })
+            continue
+        if candidate_doi and record_doi:
+            continue
         if (
             candidate_title
             and candidate_title == normalize_title_for_match(record.get("title"))
@@ -2673,15 +2702,21 @@ def find_import_duplicate_details(candidate, existing_records):
             and candidate_year == normalize_import_year(record.get("year"))
         ):
             title = record.get("title") or "無題"
-            return {
+            title_matches.append({
                 "label": f"登録済みかも: タイトル+年一致: {title}",
                 "match_type": "タイトル+年",
                 "confidence": "中",
                 "existing_id": str(record.get("id") or ""),
                 "existing_title": title,
                 "existing_year": record.get("year") or "",
-            }
-    return {}
+            })
+    matches = doi_matches or title_matches
+    if len(matches) > 1:
+        return {
+            "label": f"{matches[0]['match_type']}が{len(matches)}件一致。重複確認で整理してください。",
+            "match_type": "複数候補", "confidence": "要確認", "existing_id": "",
+        }
+    return matches[0] if matches else {}
 
 
 def create_imported_paper(candidate, user_id, tags_text="", pdf_file=None):
@@ -2887,13 +2922,14 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         failed_count = 0
         existing_by_id = {str(record.get("id")): record for record in existing_records}
         edited_records = edited_rows.to_dict(orient="records")
+        seen_records = list(existing_records)
         for index, row in enumerate(edited_records):
             action = row.get("重複時の処理") or "追加"
             duplicate = duplicate_details[index]
             if row.get("取得状況") and row.get("取得状況") != "OK" and not row.get("タイトル"):
                 failed_count += 1
                 continue
-            if duplicate and action == "スキップ":
+            if action == "スキップ":
                 skipped_count += 1
                 continue
             candidate = {
@@ -2912,14 +2948,18 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 skipped_count += 1
                 continue
             pdf_file = pdf_files[index] if pdf_files and index < len(pdf_files) else None
-            if duplicate and action == "既存を更新":
-                existing = existing_by_id.get(str(duplicate.get("existing_id") or ""))
-                if not existing:
+            current_match = find_import_duplicate_details(candidate, seen_records)
+            if action == "既存を更新":
+                existing = existing_by_id.get(duplicate.get("existing_id"))
+                if not duplicate.get("existing_id") or not existing or current_match.get("existing_id") != duplicate["existing_id"]:
                     failed_count += 1
                     continue
                 update_existing_paper_from_import(existing, candidate, get_current_user_id(), pdf_file=pdf_file)
                 updated_count += 1
             else:
+                if current_match and action != "別文献として追加":
+                    skipped_count += 1
+                    continue
                 create_imported_paper(
                     candidate,
                     get_current_user_id(),
@@ -2927,8 +2967,9 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                     pdf_file=pdf_file,
                 )
                 imported_count += 1
+            seen_records.append(candidate)
         clear_library_caches()
-        st.success(
+        st.session_state["post_action_success"] = (
             f"インポート完了: 追加 {imported_count}件 / 更新 {updated_count}件 / "
             f"スキップ {skipped_count}件 / 失敗 {failed_count}件"
         )
@@ -3116,6 +3157,14 @@ MENU_OPTIONS = [
     "重複確認",
     "文書引用",
 ]
+requested_item = paper_utils_module.normalize_uuid_text(get_query_param("item"))
+if requested_item:
+    del st.query_params["item"]
+    st.session_state["active_menu"] = "詳細"
+    st.session_state["detail_keyword"] = ""
+    st.session_state["detail_status_filter"] = ""
+    st.session_state["detail_attachment_filter"] = ""
+    st.session_state["detail_collection_filter"] = "すべて"
 if st.session_state.get("active_menu") not in MENU_OPTIONS:
     st.session_state["active_menu"] = "追加"
 menu = st.sidebar.selectbox(
@@ -3175,12 +3224,12 @@ if menu == "追加":
         normalized_url = normalize_url(url)
 
         if normalized_doi:
-            existing = find_existing_user_paper_by_doi(
-                supabase,
-                user_id,
-                normalized_doi,
-                columns="id, title",
-            )
+            try:
+                existing = find_existing_user_paper_by_doi(supabase, user_id, normalized_doi)
+            except Exception:
+                logger.exception("Failed to check existing DOI before import")
+                st.error("DOIの登録状況を確認できないため、保存を中止しました。再度お試しください。")
+                st.stop()
 
             if existing:
                 st.warning("このDOIの文献はすでに登録されています。")
@@ -3282,7 +3331,7 @@ elif menu == "一覧":
         collections = fetch_collections_cached(user_id)
     except Exception:
         logger.exception("Failed to fetch collections")
-        collections = []
+        stop_collection_load()
     collection_label_by_id, collection_id_by_label = build_collection_label_maps(collections)
 
     render_section_header(
@@ -3325,8 +3374,7 @@ elif menu == "一覧":
                 scoped_records = fetch_collection_papers_cached(user_id, selected_collection_id)
             except Exception:
                 logger.exception("Failed to fetch papers for selected collection")
-                st.warning("コレクション内の文献取得に失敗しました。全件から絞り込みます。")
-                scoped_records = all_records
+                stop_collection_load()
 
         scoped_tag_map = get_tag_map_for_papers(supabase, scoped_records)
         tag_options = sorted(
@@ -3412,7 +3460,7 @@ elif menu == "一覧":
         st.write("絞り込み条件に一致する文献はありません。")
     else:
         records = df.to_dict(orient="records")
-        tag_map = get_tag_map_for_papers(supabase, records)
+        tag_map = scoped_tag_map
         list_view_mode = st.segmented_control(
             "表示形式",
             ["カード", "3ペイン"],
@@ -3461,21 +3509,22 @@ elif menu == "一覧":
                         mime="application/x-research-info-systems",
                         use_container_width=True,
                     )
-        bulk_options = {
-            f"[{record.get('ref_no')}] {record.get('title') or '無題'} ({record.get('year') or '-'})": record
-            for record in records
-        }
+        bulk_options = {str(record["id"]): record for record in records}
         bulk_label_by_id = {
-            str(record["id"]): label
-            for label, record in bulk_options.items()
+            record_id: f"[{record.get('ref_no')}] {record.get('title') or '無題'} ({record.get('year') or '-'})"
+            for record_id, record in bulk_options.items()
         }
+        previous_ids = st.session_state.get("list_bulk_selection", [])
+        if any(record_id not in bulk_options for record_id in previous_ids):
+            st.session_state["list_bulk_selection"] = [i for i in previous_ids if i in bulk_options]
         with st.expander("一括操作"):
-            selected_bulk_labels = st.multiselect(
+            selected_bulk_ids = st.multiselect(
                 "対象文献",
                 list(bulk_options.keys()),
+                format_func=bulk_label_by_id.get,
                 key="list_bulk_selection",
             )
-            selected_bulk_records = [bulk_options[label] for label in selected_bulk_labels]
+            selected_bulk_records = [bulk_options[i] for i in selected_bulk_ids if i in bulk_options]
             st.caption(f"{len(selected_bulk_records)}件を選択中")
 
             bulk_tab1, bulk_tab2, bulk_tab3, bulk_tab_pdf, bulk_tab4 = st.tabs(
@@ -3489,16 +3538,17 @@ elif menu == "一覧":
                 if st.button("選択文献にタグを追加", key="apply_bulk_tags"):
                     if not selected_bulk_records:
                         st.error("対象文献を選択してください。")
+                    elif not paper_utils_module.normalize_tag_input(bulk_tags):
+                        st.error("追加するタグを入力してください。")
                     else:
-                        for record in selected_bulk_records:
+                        def add_bulk_tags(record):
                             item_id = clean_optional_id(record.get("item_id"))
                             if item_id:
                                 save_tags_for_item(supabase, user_id, item_id, bulk_tags)
                             else:
                                 save_tags_for_paper(supabase, user_id, record["id"], bulk_tags)
-                        clear_library_caches()
-                        st.success(f"{len(selected_bulk_records)}件にタグを追加しました。")
-                        st.rerun()
+
+                        run_bulk_action(selected_bulk_records, add_bulk_tags, "タグの追加")
 
             with bulk_tab2:
                 bulk_collection_labels = st.multiselect(
@@ -3516,24 +3566,14 @@ elif menu == "一覧":
                             collection_id_by_label[label]
                             for label in bulk_collection_labels
                         }
-                        for record in selected_bulk_records:
-                            item_id = clean_optional_id(record.get("item_id"))
-                            current_ids = set(
-                                fetch_paper_collection_ids(
-                                    supabase,
-                                    record["id"],
-                                    item_id,
-                                )
-                            )
-                            set_paper_collections(
-                                supabase,
-                                record["id"],
-                                sorted(current_ids | collection_ids_to_add),
-                                item_id=item_id,
-                            )
-                        clear_library_caches()
-                        st.success(f"{len(selected_bulk_records)}件をコレクションに追加しました。")
-                        st.rerun()
+                        run_bulk_action(
+                            selected_bulk_records,
+                            lambda record: set_paper_collections(
+                                supabase, record["id"], collection_ids_to_add,
+                                item_id=clean_optional_id(record.get("item_id")), add_only=True,
+                            ),
+                            "コレクションへの追加",
+                        )
 
             with bulk_tab3:
                 bulk_status = st.selectbox(
@@ -3545,24 +3585,13 @@ elif menu == "一覧":
                     if not selected_bulk_records:
                         st.error("対象文献を選択してください。")
                     else:
-                        for record in selected_bulk_records:
-                            update_paper_details(
-                                supabase,
-                                user_id,
-                                record["id"],
-                                bulk_status,
-                                record.get("notes") or "",
-                                normalize_url(record.get("url")) or None,
-                                item_id=clean_optional_id(record.get("item_id")),
-                                doi=normalize_doi(record.get("doi")),
-                                volume=record.get("volume") or "",
-                                issue=record.get("issue") or "",
-                                pages=record.get("pages") or "",
-                                publisher=record.get("publisher") or "",
-                            )
-                        clear_library_caches()
-                        st.success(f"{len(selected_bulk_records)}件のステータスを変更しました。")
-                        st.rerun()
+                        run_bulk_action(
+                            selected_bulk_records,
+                            lambda record: paper_utils_module.update_reading_status(
+                                supabase, user_id, record, bulk_status
+                            ),
+                            "ステータスの変更",
+                        )
 
             with bulk_tab_pdf:
                 pdf_scope = st.radio(
@@ -4078,22 +4107,16 @@ elif menu == "一覧":
                             is_selected,
                             "".join(marker_html_parts),
                         )
-                        bulk_label = bulk_label_by_id.get(record_id)
-                        bulk_selected = (
-                            bulk_label in st.session_state.get("list_bulk_selection", [])
-                            if bulk_label
-                            else False
-                        )
+                        bulk_selected = record_id in selected_bulk_ids
                         select_col, open_col, status_col = st.columns([1, 1, 2])
                         with select_col:
                             select_label = "選択中" if bulk_selected else "選択"
                             st.button(
                                 select_label,
                                 key=f"list_pane_bulk_select_{record_id}",
-                                disabled=not bulk_label,
                                 use_container_width=True,
                                 on_click=toggle_bulk_selection,
-                                args=(bulk_label,),
+                                args=(record_id,),
                             )
                         with open_col:
                             st.button(
@@ -4360,8 +4383,8 @@ elif menu == "一覧":
                     if paper_url:
                         st.link_button("Web", paper_url, use_container_width=True)
 
-                with st.expander("並び順・削除"):
-                    order_col1, order_col2, delete_col = st.columns([1, 1, 2])
+                with st.expander("並び順"):
+                    order_col1, order_col2 = st.columns(2)
                     with order_col1:
                         if st.button("上へ", key=f"up_{row_dict['id']}", use_container_width=True):
                             move_paper(
@@ -4386,20 +4409,6 @@ elif menu == "一覧":
                             )
                             clear_library_caches()
                             st.rerun()
-                    with delete_col:
-                        if st.button("削除", key=f"del_{row_dict['id']}", use_container_width=True):
-                            delete_result = delete_paper(supabase, user_id, row_dict)
-                            clear_library_caches()
-                            st.session_state["post_action_success"] = "文献を削除しました。"
-                            if delete_result.get("storage_errors"):
-                                logger.warning(
-                                    "Failed to delete storage files after paper deletion: %s",
-                                    delete_result["storage_errors"],
-                                )
-                                st.session_state["post_action_warning"] = (
-                                    "文献は削除しましたが、一部の添付ファイルが残っている可能性があります。"
-                                )
-                            st.rerun()
 
                 with st.expander("編集"):
                     render_paper_edit_form(
@@ -4411,6 +4420,7 @@ elif menu == "一覧":
                         key_prefix="list",
                     )
 
+                render_paper_delete_control(row_dict, user_id, key_prefix="list_card")
                 st.divider()
 
 
@@ -4434,6 +4444,13 @@ elif menu == "詳細":
         st.error("文献の取得に失敗しました。")
         papers = []
 
+    if requested_item:
+        match = next((p for p in papers if str(p.get("item_id")) == requested_item), None)
+        if not match:
+            st.warning("指定の文献が見つかりません。ログイン中のアカウントをご確認ください。")
+            st.stop()
+        st.session_state["detail_selected_paper_id"] = str(match["id"])
+
     if not papers:
         st.write("文献がありません。")
     else:
@@ -4442,7 +4459,7 @@ elif menu == "詳細":
             collections = collections_result.data or []
         except Exception:
             logger.exception("Failed to fetch collections")
-            collections = []
+            stop_collection_load()
         collection_label_by_id, collection_id_by_label = build_collection_label_maps(collections)
 
         keyword = st.text_input("タイトル・著者・DOIで絞り込み", key="detail_keyword").strip()
@@ -4482,8 +4499,7 @@ elif menu == "詳細":
                 )
             except Exception:
                 logger.exception("Failed to fetch papers for selected collection")
-                st.warning("コレクション内の文献取得に失敗しました。全件から絞り込みます。")
-                scoped_papers = papers
+                stop_collection_load()
 
         filtered_papers = filter_papers(
             scoped_papers,

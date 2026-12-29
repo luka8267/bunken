@@ -70,6 +70,8 @@ Manual smoke test:
 - reference list update does not duplicate old bibliography blocks
 - style switching updates existing citations
 - document citation sync shows context count
+- a merged paper prompts for review; cancelling or an ambiguous target leaves Word unchanged
+- refreshing an unrecognized or empty document does not clear synced citations
 
 ## 5. Chrome extension checks
 
@@ -77,13 +79,15 @@ From `C:\Users\run_r\OneDrive\ドキュメント\word_addin\word_addin`:
 
 ```powershell
 node --check chrome_extension\popup.js
-node tests\test_chrome_extension.js
+node --test tests/test_*.js
+npm run verify:extension-offline
 node scripts\verify-chrome-extension-real-pages.js
 python -m unittest discover -s tests -v
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Verify-ExtensionRelease.ps1
 ```
 
-Authenticated production smoke test:
+Authenticated production smoke test (requires authorization, a test account
+and a verified backup of DB and affected Storage files):
 
 ```powershell
 $env:BUNKEN_EXTENSION_EMAIL="<bunken login email>"
@@ -96,7 +100,9 @@ Pass criteria:
 - GitHub raw manifest and generated ZIP report the same extension version.
 - Real-page metadata verification passes or reports only publisher blocking for
   ACS, ScienceDirect, or Google Scholar.
-- Unauthenticated `/api/addin/extension/save` returns `401` with CORS headers.
+- Unauthenticated `/api/addin/extension/preview` and `/api/addin/extension/save` both return `401` with CORS headers.
+- Preview does not write. Test edited fields, chosen PDF and supplement, and additive tags/collection on an existing record.
+- Confirm a title/year-only match needs confirmation, and different DOIs are never merged.
 - First authenticated save returns an `itemId`.
 - Saving the same DOI again returns `duplicate: true`.
 - `/api/addin/papers?q=<doi>` finds the saved paper.
@@ -107,6 +113,10 @@ Pass criteria:
 Do not print or commit access tokens, passwords, Vercel `.env` files, or Supabase service-role keys.
 
 ## 6. Deploy
+
+For Web Importer v0.3 deploy and verify the Word/API changes first. Only
+then distribute the new extension and update Streamlit. For a rollback,
+restore the old download before removing any API support for installed clients.
 
 Web app:
 

@@ -32,6 +32,7 @@ from paper_utils import (
     normalize_annotation_rect,
     normalize_pdf_drawing_data,
     normalize_doi,
+    set_paper_collections,
     normalize_author_list,
     normalize_journal_title,
     normalize_paper_metadata_edit,
@@ -48,8 +49,9 @@ from pypdf import PdfWriter
 
 
 class Result:
-    def __init__(self, data):
+    def __init__(self, data, count=None):
         self.data = data
+        self.count = count
 
 
 class Query:
@@ -59,7 +61,13 @@ class Query:
         self.calls = calls
         self.failures = failures
 
-    def select(self, *_args):
+    def select(self, *_args, count=None):
+        return self
+
+    def range(self, start, end):
+        self.calls.append((self.table_name, "range", start, end))
+        self.count = len(self.rows)
+        self.rows = self.rows[start:end + 1]
         return self
 
     def update(self, values):
@@ -94,6 +102,11 @@ class Query:
         self.rows = [row for row in self.rows if row.get(column) in values]
         return self
 
+    def ilike(self, column, pattern):
+        value = pattern.strip("*").casefold()
+        self.rows = [row for row in self.rows if value in (row.get(column) or "").casefold()]
+        return self
+
     def gt(self, column, value):
         self.calls.append((self.table_name, "gt", column, value))
         self.rows = [row for row in self.rows if row.get(column, 0) > value]
@@ -109,7 +122,7 @@ class Query:
         failure = self.failures.get(self.table_name)
         if failure:
             raise failure
-        return Result(self.rows)
+        return Result(self.rows, getattr(self, "count", None))
 
 
 class FakeSupabase:
@@ -158,6 +171,86 @@ class FakeStorageSupabase(FakeSupabase):
 
 
 class PaperUtilsCollectionTests(unittest.TestCase):
+    def test_existing_doi_matches_legacy_urls_but_not_a_partial_match_or_another_user(self):
+        import paper_utils
+        db = FakeSupabase({"paper_items_view": [
+            {"id": "other", "user_id": "other", "doi": "10.1021/jp953141+"},
+            {"id": "longer", "user_id": "u", "doi": "10.1021/jp953141X"},
+            {"id": "match", "user_id": "u", "doi": "https://doi.org/10.1021/JP953141%2B"},
+        ]})
+        find = paper_utils.find_existing_user_paper_by_doi
+        self.assertEqual(find(db, "u", "10.1021/jp953141+")["id"], "match")
+        self.assertIsNone(find(db, "u", "10.1021/jp953141"))
+
+    def test_bulk_collection_add_never_removes_unselected_memberships(self):
+        db = FakeSupabase({"collection_items": [{"item_id": "i", "collection_id": "keep"}]})
+        set_paper_collections(db, "p", ["new"], item_id="i", add_only=True)
+        self.assertNotIn(("collection_items", "delete"), db.calls)
+        self.assertNotIn(("collection_papers", "delete"), db.calls)
+        self.assertIn(("collection_items", "insert", {"item_id": "i", "collection_id": "new"}), db.calls)
+
+    def test_delete_checks_all_word_ids_and_fails_closed(self):
+        import paper_utils
+        for reference in ["p1", "i1"]:
+            db = FakeSupabase({
+                "documents": [{"id": "d1", "user_id": "u1"}],
+                "document_citations": [{"document_id": "d1", "citation_items": [{"paperId": reference}]}],
+            })
+            with self.assertRaises(paper_utils.CitedPaperError):
+                paper_utils.delete_paper(db, "u1", {"id": "p1", "item_id": "i1"})
+            self.assertFalse(any(call[1] == "delete" for call in db.calls))
+        db = FakeSupabase({}, failures={"documents": RuntimeError("unavailable")})
+        with self.assertRaises(RuntimeError):
+            paper_utils.delete_paper(db, "u1", {"id": "p1"})
+        self.assertFalse(any(call[1] == "delete" for call in db.calls))
+
+    def test_delete_cannot_miss_later_document_or_citation_pages(self):
+        import paper_utils
+        db = FakeSupabase({
+            "documents": [{"id": str(i), "user_id": "u"} for i in range(101)],
+            "document_citations": [
+                {"document_id": "100", "citation_items": [{"paperId": str(i)}]} for i in range(501)
+            ],
+        })
+        with self.assertRaises(paper_utils.CitedPaperError):
+            paper_utils.delete_paper(db, "u", {"id": "500"})
+        self.assertIn(("documents", "range", 100, 199), db.calls)
+        self.assertIn(("document_citations", "range", 500, 999), db.calls)
+        self.assertFalse(any(call[1] == "delete" for call in db.calls))
+        self.assertFalse(paper_utils.paper_has_document_citation_refs(db, "u", "absent"))
+
+    def test_delete_stops_for_unreadable_citations(self):
+        import paper_utils
+        db = FakeSupabase({
+            "documents": [{"id": "d", "user_id": "u"}],
+            "document_citations": [{"document_id": "d", "citation_items": [{}]}],
+        })
+        with self.assertRaisesRegex(RuntimeError, "形式"):
+            paper_utils.delete_paper(db, "u", {"id": "1"})
+        self.assertFalse(any(call[1] == "delete" for call in db.calls))
+
+    def test_status_only_preserves_notes_and_metadata_and_checks_revision(self):
+        import paper_utils
+        db = FakeSupabase({"items": [{
+            "id": "i", "user_id": "u", "updated_at": "now", "extra": {"source": "a"},
+        }]})
+        paper_utils.update_reading_status(db, "u", {"id": "p", "item_id": "i", "notes": "stale"}, "読了")
+        self.assertIn(("items", "update", {"extra": {"source": "a", "legacy_status": "読了"}}), db.calls)
+        self.assertIn(("items", "eq", "updated_at", "now"), db.calls)
+        with self.assertRaises(RuntimeError):
+            paper_utils.update_reading_status(db, "other", {"item_id": "i"}, "未読")
+
+    def test_different_dois_are_never_merged_and_missing_doi_is_not_a_match(self):
+        a = {"id": 1, "title": "Same", "year": 2025, "doi": "10.1000/a"}
+        b = {**a, "id": 2, "doi": "10.1000/b"}
+        self.assertFalse(find_duplicate_paper_groups([a, b]))
+        db = FakeSupabase({})
+        with self.assertRaises(ValueError):
+            merge_duplicate_paper(db, "u", a, b)
+        self.assertEqual(db.calls, [])
+        for group in find_duplicate_paper_groups([a, {**b, "doi": ""}]):
+            self.assertNotIn("DOIが一致", describe_duplicate_group(group)["evidence"])
+
     def test_strip_metadata_columns_keeps_legacy_view_columns(self):
         columns = (
             "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
@@ -363,6 +456,11 @@ class PaperUtilsCollectionTests(unittest.TestCase):
         self.assertLessEqual(len(styles), 20)
 
     def test_normalize_doi_accepts_url_and_prefix_forms(self):
+        self.assertEqual(
+            normalize_doi("https://www.degruyterbrill.com/document/doi/10.1515/pac-2025-0555/html?utm_source=x"),
+            "10.1515/pac-2025-0555",
+        )
+        self.assertEqual(normalize_doi("https://doi.org/10.1000/test/html#top"), "10.1000/test/html")
         self.assertEqual(
             normalize_doi("https://doi.org/10.1000/example."),
             "10.1000/example",
