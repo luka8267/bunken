@@ -89,7 +89,9 @@ Use `PDF読書` for a reading-focused workflow.
 - In narrow panes, `コメント一覧` opens the comment panel from the right.
   A new comment opens it automatically. Use `注釈を保存` before changing pages.
 - Use `ページへ` from an annotation to jump back to its PDF page.
-- Save basic notes, PDF reading notes, and citation-planning notes.
+- In `読書情報・メモ`, use `基本・読書メモ` or `引用予定`, then `読書メモを保存`.
+  Previous summaries saved in reading notes remain editable and searchable.
+  The app no longer generates summaries or sends PDF text to a generative AI service.
 - Quickly mark papers as 読書中, 読了, or 引用予定.
 
 If a paper has no PDF, open its edit tab and upload one.

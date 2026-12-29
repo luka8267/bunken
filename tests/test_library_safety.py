@@ -63,12 +63,12 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertTrue({"list_card", "list_pane_edit"} <= views)
         self.assertGreaterEqual(len(views), 3)
 
-    def run_library(self, menu, view="3ペイン", requested_item=None):
+    def run_library(self, menu, view="3ペイン", requested_item=None, *, notes=""):
         rows = [
             {"id": f"p{i}", "item_id": f"00000000-0000-4000-8000-00000000000{i}",
              "user_id": "test_" + menu + view, "title": f"Study {i}", "year": 2026, "authors": "Alice",
              "journal": "Journal", "display_order": i, "status": "未読", "doi": f"10.1234/test{i}",
-             "notes": "", "url": "", "volume": "5", "issue": "1", "pages": "014505", "publisher": "P",
+             "notes": notes, "url": "", "volume": "5", "issue": "1", "pages": "014505", "publisher": "P",
              "pdf_path": None, "supporting_path": None}
             for i in (1, 2)
         ]
@@ -97,6 +97,30 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertEqual(app.session_state["active_menu"], "詳細")
         self.assertEqual(app.session_state["detail_selected_paper_id"], "p2")
         self.assertNotIn("item", app.query_params)
+
+    def test_reading_workflow_keeps_saved_summary_when_editing_citation_notes(self):
+        reading = "My notes\n\n--- Gemini要約 ---\nPrevious summary\nSecond line"
+        original = f"Base\n\n--- 読書メモ ---\n{reading}\n\n--- 引用予定メモ ---\nOld"
+        app, db = self.run_library("詳細", notes=original)
+        db.tables["items"] = [
+            {"id": row["item_id"], "user_id": row["user_id"], "abstract_note": original}
+            for row in db.tables["paper_items_view"]
+        ]
+        app.session_state["detail_section"] = "読書"
+        app.run()
+        self.assertFalse(app.exception)
+        reading_tab = next(tab for tab in app.tabs if tab.label == "読書")
+        self.assertEqual([tab.label for tab in reading_tab.tabs], ["読書", "ステータス", "基本・読書メモ", "引用予定"])
+        fields = {area.label: area for area in app.text_area}
+        self.assertEqual(fields["PDF読書メモ"].value, reading)
+        fields["引用予定メモ"].input("Updated")
+        # AppTest doesn't resend the selected state of lazy tabs on a button click.
+        app.session_state["detail_section"] = "読書"
+        next(b for b in app.button if b.label == "読書メモを保存").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("読書メモを保存しました" in message.value for message in app.success))
+        updates = [call[2] for call in db.calls if call[:2] == ("items", "update")]
+        self.assertEqual([update["abstract_note"] for update in updates], [original.replace("Old", "Updated")])
 
     def test_pane_multiselect_and_filter_scope(self):
         app, _ = self.run_library("一覧")

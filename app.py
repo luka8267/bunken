@@ -87,8 +87,6 @@ from paper_utils import (  # noqa: E402
     delete_pdf_from_storage,
     delete_user_document,
     extract_doi_from_pdf_bytes,
-    extract_pdf_summary_sections,
-    extract_text_from_pdf_bytes,
     extract_title_from_pdf_bytes,
     fetch_pdf_annotations,
     fetch_document_citations,
@@ -127,7 +125,6 @@ from paper_utils import (  # noqa: E402
     save_tags_for_item,
     set_paper_collections,
     sort_papers_dataframe,
-    summarize_paper_with_gemini,
     update_collection,
     update_pdf_annotation,
     update_paper_details,
@@ -1108,22 +1105,6 @@ def has_attachment_path(value):
     if not text:
         return False
     return text.casefold() not in {"none", "null", "nan", "na", "n/a", "[]", "{}"}
-
-
-def get_optional_secret(name, default=""):
-    try:
-        return st.secrets.get(name, default)
-    except Exception:
-        return default
-
-
-def get_gemini_api_key():
-    return (
-        get_optional_secret("GEMINI_API_KEY")
-        or get_optional_secret("GOOGLE_API_KEY")
-        or os.getenv("GEMINI_API_KEY", "")
-        or os.getenv("GOOGLE_API_KEY", "")
-    )
 
 
 def split_structured_notes(notes):
@@ -2258,121 +2239,6 @@ def render_paper_pdf_preview(paper, key_prefix="paper", user_id=None):
         )
 
 
-def render_gemini_summary_tool(row_dict, user_id, notes_parts, key_prefix):
-    st.markdown("#### Gemini要約")
-    api_key = get_gemini_api_key()
-    if not api_key:
-        st.info("Streamlit Secrets または環境変数に GEMINI_API_KEY を設定すると、PDF要約を実行できます。")
-
-    model = st.text_input(
-        "Geminiモデル",
-        value=st.session_state.get(f"{key_prefix}_gemini_model", "gemini-2.5-flash"),
-        key=f"{key_prefix}_gemini_model",
-        help="例: gemini-2.5-flash",
-    )
-    summary_key = f"{key_prefix}_gemini_summary_{row_dict['id']}"
-    source_key = f"{key_prefix}_gemini_source_{row_dict['id']}"
-    gemini_consent = st.checkbox(
-        "PDFから抽出した本文の一部をGeminiへ送信することに同意します。",
-        key=f"{key_prefix}_gemini_consent_{row_dict['id']}",
-    )
-    run_disabled = (
-        not api_key
-        or not has_attachment_path(row_dict.get("pdf_path"))
-        or not gemini_consent
-    )
-    if not has_attachment_path(row_dict.get("pdf_path")):
-        st.caption("PDFが添付されていない文献はPDF本文から要約できません。")
-    elif not gemini_consent:
-        st.caption("同意すると要約を実行できます。未公開原稿や機密情報を含むPDFは送信しないでください。")
-
-    if st.button(
-        "PDFから要約を生成",
-        key=f"{key_prefix}_gemini_run_{row_dict['id']}",
-        disabled=run_disabled,
-        use_container_width=True,
-    ):
-        try:
-            signed_url = create_pdf_signed_url(supabase, row_dict.get("pdf_path"), 600)
-            if not signed_url:
-                raise RuntimeError("PDFの一時URLを作成できませんでした。")
-            response = requests.get(signed_url, timeout=30)
-            response.raise_for_status()
-            pdf_text = extract_text_from_pdf_bytes(response.content)
-            sections = extract_pdf_summary_sections(pdf_text)
-            summary = summarize_paper_with_gemini(api_key, row_dict, sections, model=model)
-            if not summary:
-                raise RuntimeError("Geminiから要約本文が返りませんでした。")
-            st.session_state[summary_key] = summary
-            st.session_state[source_key] = {
-                "abstract": bool(sections.get("abstract")),
-                "introduction": bool(sections.get("introduction")),
-                "conclusion": bool(sections.get("conclusion")),
-            }
-            st.success("Gemini要約を生成しました。")
-        except Exception:
-            logger.exception("Failed to summarize paper with Gemini")
-            st.error("AI要約を作成できませんでした。時間をおいてもう一度お試しください。")
-
-    summary_text = st.session_state.get(summary_key, "")
-    source_flags = st.session_state.get(source_key) or {}
-    if source_flags:
-        found_labels = [
-            label
-            for label, key in (
-                ("Abstract", "abstract"),
-                ("Introduction", "introduction"),
-                ("Conclusion/Summary", "conclusion"),
-            )
-            if source_flags.get(key)
-        ]
-        st.caption("抽出できたセクション: " + (", ".join(found_labels) if found_labels else "自動抽出なし、本文冒頭を使用"))
-    if summary_text:
-        edited_summary = st.text_area(
-            "要約結果",
-            value=summary_text,
-            height=260,
-            key=f"{key_prefix}_gemini_summary_edit_{row_dict['id']}",
-        )
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button(
-                "読書メモに追記",
-                key=f"{key_prefix}_gemini_save_reading_{row_dict['id']}",
-                use_container_width=True,
-            ):
-                current_reading = notes_parts["reading"]
-                next_reading = "\n\n".join(
-                    part
-                    for part in [
-                        current_reading,
-                        f"--- Gemini要約 ---\n{edited_summary.strip()}",
-                    ]
-                    if part.strip()
-                )
-                try:
-                    update_paper_details(
-                        supabase, user_id, row_dict["id"], row_dict.get("status") or "読書中",
-                        combine_structured_notes(notes_parts["base"], next_reading, notes_parts["citation"]),
-                        item_id=clean_optional_id(row_dict.get("item_id")), expected_version=row_dict.get("updated_at"),
-                    )
-                    clear_library_caches()
-                    st.session_state["post_action_success"] = "Gemini要約を読書メモに追記しました。"
-                    st.rerun()
-                except LibraryConflict as error:
-                    clear_library_caches()
-                    st.warning(str(error))
-        with col2:
-            st.download_button(
-                "要約をMarkdown保存",
-                data=edited_summary.encode("utf-8"),
-                file_name=f"gemini-summary-{row_dict['id']}.md",
-                mime="text/markdown",
-                key=f"{key_prefix}_gemini_download_{row_dict['id']}",
-                use_container_width=True,
-            )
-
-
 def render_reading_workflow(paper, user_id, key_prefix="reading"):
     row_dict = dict(paper)
     if row_dict.get("updated_at"):
@@ -2384,9 +2250,7 @@ def render_reading_workflow(paper, user_id, key_prefix="reading"):
         if current_status in READING_STATUSES
         else 0
     )
-    status_tab, notes_tab, citation_tab, summary_tab = st.tabs(
-        ["ステータス", "基本・読書メモ", "引用予定", "Gemini要約"]
-    )
+    status_tab, notes_tab, citation_tab = st.tabs(["ステータス", "基本・読書メモ", "引用予定"])
     with status_tab:
         status_col1, status_col2, status_col3 = st.columns(3)
         for index, next_status in enumerate(("読書中", "読了", "引用予定")):
@@ -2431,13 +2295,6 @@ def render_reading_workflow(paper, user_id, key_prefix="reading"):
             value=notes_parts["citation"],
             height=150,
             key=f"{key_prefix}_citation_note_{row_dict['id']}",
-        )
-    with summary_tab:
-        render_gemini_summary_tool(
-            row_dict,
-            user_id,
-            {"base": base_note, "reading": reading_note, "citation": citation_note},
-            key_prefix,
         )
     if st.button(
         "読書メモを保存",

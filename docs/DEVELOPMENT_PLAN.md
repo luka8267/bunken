@@ -90,6 +90,27 @@ a linked Word add-in.
 - Done: backup runbook and operations runbook.
 - Next: add automated deployment smoke tests and log review checklist per host.
 
+### Phase 6: research workflows without AI (planned)
+
+Goal: compare papers, trace evidence back to the PDF, and reuse it when
+writing. No model, AI key, embeddings or external processing of PDF text,
+annotations or private notes. Keep existing reading notes, including
+previously saved summaries, editable and searchable.
+
+| Order | Deliverable | Acceptance check |
+| --- | --- | --- |
+| 6-1 | Side-by-side comparison from the library selection. Prefill bibliographic fields. Let the reader add columns for method, basis set, measured value, unit and source page. | Compare three papers, leave an unknown value blank, reopen the cited page and export a CSV with units and sources intact. |
+| 6-2 | A project notebook collecting existing highlights, comments and citation notes across papers. Separate copied passages from personal observations. | Reopen a note, follow each source back to its page and export to Word without changing the original notes. |
+| 6-3 | Saved searches on top of the existing full-text search. Combine exact phrases, tags, collections and year ranges; group hits by paper and page. | Replay a saved search after adding a paper. Exclude trash and flag unreadable PDFs rather than reporting them as no matches. |
+| 6-4 | A citation map of confirmed reference links, with a list alternative. Match normalized DOIs, keep ambiguous references unresolved and separate Word usage from paper-to-paper citations. | Display a shared reference and its direction, deduplicate links and show which references are absent from the library. |
+| 6-5 | Optional discovery and new-paper feeds by author, keyword or shared references. Show the matching rule and review each import. | With external lookups off, send nothing. With opt-in, show only new matches and never auto-import, attach files or notify without consent. |
+
+Start 6-1 in session memory with CSV export; no new tables are required for
+that first slice. Before adding persistent notebooks, saved filters or
+reference links, verify backup and restore, owner isolation and behavior
+on merge, trash and restore. External discovery is a separate opt-in step:
+preview the public DOI or user-entered search terms before transmission.
+
 ## Smoke test checklist
 
 Run this before pushing app changes:
