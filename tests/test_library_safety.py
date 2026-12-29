@@ -98,6 +98,25 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertEqual(app.session_state["detail_selected_paper_id"], "p2")
         self.assertNotIn("item", app.query_params)
 
+    def test_word_setup_is_available_before_first_sync_and_does_not_write_to_library(self):
+        app, db = self.run_library("文書引用")
+        self.assertFalse(app.get("download_button"))
+        app.button(key="documents_word_setup").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual([tab.label for tab in app.tabs], ["Windows", "Mac", "Web版"])
+        self.assertEqual(len(app.get("download_button")), 1)
+        self.assertFalse(any(c[1] in {"insert", "upsert", "update", "delete"} for c in db.calls))
+
+    def test_word_setup_preserves_add_draft_and_needs_no_network_download(self):
+        app, _ = self.run_library("追加")
+        app.text_input(key="add_paper_0_title").input("Unfinished draft")
+        with patch("requests.get") as get:
+            app.button(key="sidebar_word_setup").click().run()
+            get.assert_not_called()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.text_input(key="add_paper_0_title").value, "Unfinished draft")
+        self.assertEqual(len(app.get("download_button")), 1)
+
     def test_add_clears_doi_metadata_both_files_and_notes_only_on_success(self):
         app, _ = self.run_library("追加")
         data = {"title": ["Study X"], "author": [{"given": "Kei", "family": "Sato"}],

@@ -218,10 +218,31 @@ Use `重複確認` for:
 
 ## Word add-in workflow
 
+Open `Wordアドインの設定` in the sidebar or on `文書引用`. Download
+`manifest.xml` and select your Word platform. This is the production-hosted
+add-in's configuration, not an installer. It does not need a local server.
+Word must allow document read/write access to insert citations and references.
+
+- [Windows](https://learn.microsoft.com/ja-jp/office/dev/add-ins/testing/create-a-network-shared-folder-catalog-for-task-pane-and-content-add-ins):
+  test with a dedicated, access-restricted shared folder. Register its network
+  path as a trusted add-in catalog, show it in the menu, restart Word and
+  select `bunken Word` under `共有フォルダー`. Do not share your Downloads folder.
+- [Mac](https://learn.microsoft.com/ja-jp/office/dev/add-ins/testing/sideload-an-office-add-in-on-mac):
+  put the XML in `~/Library/Containers/com.microsoft.Word/Data/Documents/wef`,
+  restart Word and select the add-in under Home → Add-ins.
+- [Word on the web](https://learn.microsoft.com/ja-jp/office/dev/add-ins/testing/sideload-office-add-ins-for-testing):
+  use Home → Add-ins → More Settings → Upload My Add-in in a new document.
+  Repeat in each browser. The desktop-only submission copy is not available.
+
+Manual sideloading is for testing. For organization-wide distribution ask
+the administrator to use [Microsoft 365 integrated apps](https://learn.microsoft.com/ja-jp/office/dev/add-ins/publish/publish).
+When replacing an older manifest, keep the previous XML outside the catalog
+so only one copy of the bunken add-in is loaded.
+
 In Word:
 
-1. Open bunken Word.
-2. Log in.
+1. Choose `Open bunken` on the Home tab.
+2. Log in with the account you use in the bunken app.
 3. Search by title, author, journal, DOI, year, tag, or collection.
 4. Select a paper.
 5. Insert a citation.

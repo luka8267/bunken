@@ -75,6 +75,7 @@ from library_quality import (  # noqa: E402
 from library_search import clear_library_search, render_library_search  # noqa: E402
 from research_project import MAX_PAPERS  # noqa: E402
 from research_ui import compare_selection, render_research  # noqa: E402
+from word_addin_ui import show_word_setup  # noqa: E402
 
 from paper_utils import (  # noqa: E402
     READING_STATUSES,
@@ -269,6 +270,32 @@ def apply_app_shell_styles():
         }
         .st-key-add_actions [data-testid="stText"] {
             overflow-wrap: anywhere;
+        }
+        .st-key-word_citation_header {
+            row-gap: 0.25rem;
+            justify-content: space-between;
+        }
+        /* Dialogs render outside .stApp and cannot inherit its theme variables. */
+        [data-testid="stDialog"]:has(.st-key-download_word_manifest) {
+            --bunken-border: #8793a1;
+            --bunken-surface: transparent;
+            --bunken-accent-soft: #0f766e;
+            --bunken-accent: #ffffff;
+        }
+        .st-key-download_word_manifest div[data-testid="stDownloadButton"] > button {
+            --bunken-primary: #0f766e;
+            min-height: 2.75rem;
+        }
+        .st-key-download_word_manifest div[data-testid="stDownloadButton"] > button:hover {
+            --bunken-primary: #115e59;
+        }
+        [data-testid="stDialog"]:has(.st-key-download_word_manifest) :is(li code, p code) {
+            color: inherit;
+            font-size: 0.9em;
+            overflow-wrap: anywhere;
+        }
+        [data-testid="stDialog"]:has(.st-key-download_word_manifest) .stTabs [data-baseweb="tab"] {
+            min-height: 2.75rem;
         }
         .research-source {
             padding: 0.5rem 0;
@@ -3176,6 +3203,8 @@ if menu != "追加":
         st.session_state.pop(key, None)
 
 render_chrome_extension_download_sidebar()
+if st.sidebar.button("Wordアドインの設定", key="sidebar_word_setup", icon=":material/description:", width="stretch"):
+    show_word_setup()
 st.sidebar.divider()
 st.sidebar.write(st.session_state.get("username") or "ログイン中")
 if st.session_state.get("email"):
@@ -5301,7 +5330,10 @@ elif menu == "重複確認":
 
 elif menu == "文書引用":
     user_id = get_current_user_id()
-    st.header("Word文書の引用")
+    with st.container(horizontal=True, vertical_alignment="center", key="word_citation_header"):
+        st.header("Word文書の引用", width="content")
+        if st.button("Wordアドインの設定", key="documents_word_setup", icon=":material/description:"):
+            show_word_setup()
 
     try:
         documents_result = fetch_user_documents(supabase, user_id)

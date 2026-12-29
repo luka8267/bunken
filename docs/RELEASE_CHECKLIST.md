@@ -62,6 +62,18 @@ Manual smoke test:
 
 ## 4. Word add-in checks
 
+- Open `Wordアドインの設定` from the app sidebar and from `文書引用`, including
+  an empty document list. Verify Windows, Mac and web instructions and that
+  the download is named `manifest.xml`. Check both light and dark themes.
+- Compare `word_addin/manifest.xml` with the Word repository's reviewed
+  `bunkenn/manifest.production.xml` on main, never a local manifest. When it
+  changes, review the add-in ID, permissions and HTTPS endpoints. Update the
+  checked-in copy, source revision comment and LF-normalized SHA-256 in
+  `word_addin_ui.py` together. Run `python -m unittest discover -s tests -p test_word_addin.py`.
+- Verify the task pane, commands page and all three icon URLs before release.
+  If the manifest download fails its digest check, fix or revert the manifest
+  and digest together; don't disable verification.
+
 From `C:\Users\run_r\OneDrive\ドキュメント\word_addin\word_addin`:
 
 ```powershell
