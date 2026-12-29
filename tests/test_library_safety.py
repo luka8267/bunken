@@ -132,6 +132,23 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["list_bulk_selection"], ["p1"])
 
+    def test_research_from_bulk_selection_keeps_last_edit_without_writes(self):
+        app, db = self.run_library("一覧")
+        for key in ("p1", "p2"):
+            app.button(key="list_pane_bulk_select_" + key).click().run()
+        app.button(key="compare_selection").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["active_menu"], "研究")
+        project = app.session_state["research_project"]
+        self.assertEqual(len(project.selected), 2)
+        self.assertEqual([t.label for t in app.tabs], ["論文比較", "研究ノート", "保存検索", "引用マップ", "新着・関連"])
+        next(widget for widget in app.text_input if widget.label == "測定値").input("-12.4")
+        app.session_state["study_1_section"] = "研究ノート"
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(project.measurements[project.selected[0]].values, {"測定値": "-12.4"})
+        self.assertFalse(any(call[1] in ("update", "insert", "upsert", "delete") for call in db.calls))
+
     def test_unavailable_pdf_and_shared_urls_do_not_hide_other_cards(self):
         app, db = self.run_library("一覧", "カード")
         for row in db.tables["paper_items_view"]:

@@ -18,6 +18,10 @@
 - PDF reading workflow with page rendering, reading notes, citation-planning
   notes, position-linked annotations and full-text search with page links.
 - DOI, BibTeX, RIS, PDF, and Chrome extension imports with duplicate checks.
+- [Research workspace](docs/USER_MANUAL.md#research-workspace): compare measurements,
+  export evidence notes to Word, replay searches, map confirmed citations and
+  check for new papers. No AI or new database tables. Download the JSON project
+  to resume later.
 - CSL citation formatting with searchable installed styles.
 - Word add-in integration for paper search, citation insertion, locator/page
   edits, multiple-citation editing, integrity preview, relinking, bibliography

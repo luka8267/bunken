@@ -74,6 +74,7 @@ class _Results:
     hits: list[_Hit] = field(default_factory=list)
     total: int = 0
     issues: Counter = field(default_factory=Counter)
+    pdf_issues: dict[str, list[str]] = field(default_factory=dict)
 
     def check(self, paper_id, source, text, page=None):
         if len(self.hits) >= _MAX_EXCERPTS:
@@ -91,16 +92,29 @@ def _search_notes(results, paper_id, notes):
     base, _, reading = before.partition("--- 読書メモ ---")
     results.check(paper_id, "基本メモ", _normalize(base))
     results.check(paper_id, "読書メモ", _normalize(reading))
+    for page, text in citation_passages(citation):
+        results.check(paper_id, "引用予定メモ", _normalize(text), page)
+
+
+def citation_passages(citation):
     # Only the copied annotation line carries a page, not subsequent free-form notes.
     start = 0
     for line in re.finditer(r"(?m)^(?:- )?p\.([1-9]\d{0,6}) / .*", citation):
-        results.check(paper_id, "引用予定メモ", _normalize(citation[start:line.start()]))
-        results.check(paper_id, "引用予定メモ", _normalize(line[0]), int(line[1]))
+        if before := citation[start:line.start()].strip():
+            yield None, before
+        yield int(line[1]), line[0]
         start = line.end()
-    results.check(paper_id, "引用予定メモ", _normalize(citation[start:]))
+    if tail := citation[start:].strip():
+        yield None, tail
 
 
 def _search_annotations(supabase, user_id, paper_ids, results):
+    for paper_id, number, label, quote, note in annotation_passages(supabase, user_id, paper_ids, results.issues):
+        text = _normalize(" / ".join(filter(None, (quote, note))))
+        results.check(paper_id, f"PDF注釈・{label}", text, number)
+
+
+def annotation_passages(supabase, user_id, paper_ids, issues):
     # Load potentially large drawings separately, only for pages that have them.
     for first in range(0, len(paper_ids), 40):
         batch = paper_ids[first:first + 40]
@@ -120,7 +134,7 @@ def _search_annotations(supabase, user_id, paper_ids, results):
                 if response.count is None or (offset < response.count and not rows):
                     raise RuntimeError("PDF注釈の取得が途中で停止しました。")
             except Exception:
-                results.issues["PDF注釈の取得失敗"] += len(batch)
+                issues["PDF注釈の取得失敗"] += len(batch)
                 break
             drawings = {}
             for row in rows:
@@ -132,16 +146,16 @@ def _search_annotations(supabase, user_id, paper_ids, results):
                 if row.get("annotation_type") == "drawing" and row.get("id"):
                     drawings[row["id"]] = (paper_id, number)
                 label = PDF_ANNOTATION_TYPES.get(row.get("annotation_type"), "注釈")
-                values = (_text(row.get("selected_text")), _text(row.get("note")))
-                text = _normalize(" / ".join(filter(None, values)))
-                results.check(paper_id, f"PDF注釈・{label}", text, number)
-            _search_drawing_comments(supabase, user_id, drawings, results)
+                quote, note = _text(row.get("selected_text")), _text(row.get("note"))
+                if quote or note or row.get("annotation_type") != "drawing":
+                    yield paper_id, number, label, quote, note
+            yield from _drawing_passages(supabase, user_id, drawings, issues)
             offset += len(rows)
             if offset >= response.count:
                 break
 
 
-def _search_drawing_comments(supabase, user_id, drawings, results):
+def _drawing_passages(supabase, user_id, drawings, issues):
     ids = list(drawings)
     for start in range(0, len(ids), 8):
         batch = ids[start:start + 8]
@@ -150,7 +164,7 @@ def _search_drawing_comments(supabase, user_id, drawings, results):
                     .eq("user_id", user_id).eq("annotation_type", "drawing")
                     .in_("id", batch).execute().data or [])
         except Exception:
-            results.issues["マーカーコメントの取得失敗"] += len(batch)
+            issues["マーカーコメントの取得失敗"] += len(batch)
             continue
         seen = set()
         for row in rows:
@@ -161,10 +175,15 @@ def _search_drawing_comments(supabase, user_id, drawings, results):
             if _text(row.get("paper_id")) != paper_id:
                 continue
             seen.add(key)
-            for comment in drawing_comments(row.get("drawing_data")):
-                results.check(paper_id, "PDF注釈・マーカーコメント", _normalize(comment), number)
+            drawing = row.get("drawing_data")
+            for comment in drawing_comments(drawing):
+                yield paper_id, number, "マーカーコメント", "", comment
+            if isinstance(drawing, dict) and isinstance(drawing.get("objects"), list) and any(
+                isinstance(obj, dict) and obj.get("type") in ("marker", "pen") for obj in drawing["objects"]
+            ):
+                yield paper_id, number, "手書き注釈", "", ""
         if len(seen) != len(batch):
-            results.issues["マーカーコメントの取得失敗"] += len(batch) - len(seen)
+            issues["マーカーコメントの取得失敗"] += len(batch) - len(seen)
 
 
 def _owned_path(user_id, path):
@@ -300,9 +319,12 @@ def _search_pdf(supabase, user_id, paper_id, record, cache, results, progress):
         results.issues["本文テキストなし（画像PDF等）"] += 1
 
 
-def _search(supabase, user_id, papers, query, include_pdf, cache, progress):
+def _search(supabase, user_id, papers, query, include_pdf, cache, progress, *, bibliography=False):
     results = _Results(re.compile(re.escape(query), re.IGNORECASE))
     for paper_id, paper in papers.items():
+        if bibliography:
+            for field_name, label in (("title", "タイトル"), ("authors", "著者"), ("journal", "掲載誌"), ("doi", "DOI")):
+                results.check(paper_id, label, _normalize(_text(paper.get(field_name))))
         _search_notes(results, paper_id, _text(paper.get("notes")))
     _search_annotations(supabase, user_id, list(papers), results)
     if include_pdf:
@@ -315,7 +337,10 @@ def _search(supabase, user_id, papers, query, include_pdf, cache, progress):
                 progress((index + page / max(count, 1)) / total, text=label)
 
             show_progress()
+            before = results.issues.copy()
             _search_pdf(supabase, user_id, paper_id, paper, cache, results, show_progress)
+            if failed := list((results.issues - before).keys() - {"PDFなし"}):
+                results.pdf_issues[paper_id] = failed
     progress(1.0, text="検索完了")
     return results
 
@@ -323,6 +348,7 @@ def _search(supabase, user_id, papers, query, include_pdf, cache, progress):
 def clear_library_search():
     """Drop the current session's search results and extracted pages on logout or edits."""
     state = st.session_state.pop(_STATE, None)
+    st.session_state.pop("research_search_results", None)
     if state:
         for name in ("query", "include_pdf", "page"):
             st.session_state.pop(f"library_search_{state['user_id']}_{name}", None)

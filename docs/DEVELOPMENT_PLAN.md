@@ -90,7 +90,7 @@ a linked Word add-in.
 - Done: backup runbook and operations runbook.
 - Next: add automated deployment smoke tests and log review checklist per host.
 
-### Phase 6: research workflows without AI (planned)
+### Phase 6: research workflows without AI
 
 Goal: compare papers, trace evidence back to the PDF, and reuse it when
 writing. No model, AI key, embeddings or external processing of PDF text,
@@ -105,11 +105,12 @@ previously saved summaries, editable and searchable.
 | 6-4 | A citation map of confirmed reference links, with a list alternative. Match normalized DOIs, keep ambiguous references unresolved and separate Word usage from paper-to-paper citations. | Display a shared reference and its direction, deduplicate links and show which references are absent from the library. |
 | 6-5 | Optional discovery and new-paper feeds by author, keyword or shared references. Show the matching rule and review each import. | With external lookups off, send nothing. With opt-in, show only new matches and never auto-import, attach files or notify without consent. |
 
-Start 6-1 in session memory with CSV export; no new tables are required for
-that first slice. Before adding persistent notebooks, saved filters or
-reference links, verify backup and restore, owner isolation and behavior
-on merge, trash and restore. External discovery is a separate opt-in step:
-preview the public DOI or user-entered search terms before transmission.
+Implemented in the `研究` workspace. Projects live in session memory and
+versioned JSON downloads, not Supabase. Research links use the original
+item key (legacy paper key where necessary), not a guessed replacement
+on merge. Missing sources are flagged; restored keys reconnect. Discovery
+is opt-in and runs on demand, not on a scheduler. See the
+[user manual](USER_MANUAL.md#research-workspace) for limits and recovery.
 
 ## Smoke test checklist
 

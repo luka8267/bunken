@@ -51,6 +51,12 @@ Manual smoke test:
 - open PDF reading page
 - open a PDF annotation and jump back to the correct page
 - run import preview without importing
+- In an isolated library, compare three papers, export CSV, copy annotations
+  to a notebook and open the Word download. Save and reopen a research JSON
+  file. Verify a missing source is not reassigned and a different account
+  cannot import the project. Rerun a saved search after adding a paper.
+- Check a shared reference in both map and list, and verify that no research
+  lookup is made without an explicit request. Only preview new discoveries.
 - open duplicate history
 - open document citation view
 

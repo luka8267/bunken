@@ -72,6 +72,8 @@ from library_quality import (  # noqa: E402
     apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
 )
 from library_search import clear_library_search, render_library_search  # noqa: E402
+from research_project import MAX_PAPERS  # noqa: E402
+from research_ui import compare_selection, render_research  # noqa: E402
 
 from paper_utils import (  # noqa: E402
     READING_STATUSES,
@@ -272,8 +274,26 @@ def apply_app_shell_styles():
             padding-block: 0.4rem;
             line-height: 1.4;
         }
-        .st-key-library_filters, .st-key-library_toolbar {
+        .st-key-library_filters, .st-key-library_toolbar, .st-key-research_actions {
             row-gap: 0.5rem;
+        }
+        .research-source {
+            padding: 0.5rem 0;
+            border-top: 2px solid var(--bunken-accent);
+            overflow-wrap: anywhere;
+        }
+        .research-source strong {
+            display: block;
+            height: 4.5em;
+            overflow-y: auto;
+            line-height: 1.5;
+        }
+        .research-source > div {
+            color: var(--bunken-muted);
+            font-size: 0.875rem;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            overflow: hidden;
         }
         .st-key-list_pane_section [data-baseweb="tab"] {
             padding-inline: 0.25rem;
@@ -462,6 +482,23 @@ def apply_app_shell_styles():
             }
             .st-key-list_pane_section [data-baseweb="tab-list"] {
                 gap: 0;
+            }
+            [class*="st-key-study_"].stTabs [data-baseweb="tab-list"] {
+                gap: 0.1rem;
+            }
+            [class*="st-key-study_"].stTabs [data-baseweb="tab"] {
+                min-height: 2.6rem;
+                padding-inline: 0.2rem;
+                flex: 1 0 auto;
+            }
+            [class*="st-key-study_"].stTabs [data-baseweb="tab"] p {
+                font-size: 0.8rem;
+            }
+            .research-source strong {
+                height: auto;
+            }
+            .research-source > div {
+                white-space: normal;
             }
         }
         </style>
@@ -1003,6 +1040,8 @@ def change_pane_status(user_id, record, key):
 
 
 def open_library_detail(record_id, *, edit=False):
+    if st.session_state.get("active_menu") == "研究":
+        st.session_state["return_to_research"] = "詳細"
     st.session_state.update({
         "active_menu": "詳細", "detail_selected_paper_id": str(record_id),
         "detail_keyword": "", "detail_status_filter": "", "detail_attachment_filter": "",
@@ -1013,6 +1052,8 @@ def open_library_detail(record_id, *, edit=False):
 
 
 def open_library_pdf(record_id, page_number):
+    if st.session_state.get("active_menu") == "研究":
+        st.session_state["return_to_research"] = "PDF読書"
     st.session_state.update({
         "active_menu": "PDF読書", "pdf_reading_selected_paper_id": str(record_id),
         "pdf_reading_status_filter": "すべて", f"pdf_reading_pdf_page_{record_id}": page_number,
@@ -1422,6 +1463,12 @@ def library_folders(user_id):
         logger.exception("Failed to load collection tree")
         stop_collection_load()
     return tree, links
+
+
+def research_filters(user_id, records):
+    tree, links = library_folders(user_id)
+    tags = fetch_tag_map_cached(user_id, tuple((row["id"], row.get("item_id")) for row in records))
+    return tree, links, {str(row["id"]): get_paper_tag_list(tags, row) for row in records}
 
 
 def collection_scope(tree, links, papers, label, key):
@@ -2201,6 +2248,7 @@ def render_paper_pdf_preview(paper, key_prefix="paper", user_id=None):
                 st.info("PDFページ画像の生成に失敗しました。PDFを開く、またはダウンロードして確認してください。")
             else:
                 if rendered_page != st.session_state[page_key]:
+                    st.warning(f"指定ページがPDFの範囲外です。全{page_count}ページのうち{rendered_page}ページを表示します。")
                     st.session_state[page_key] = rendered_page
                 if not user_id:
                     encoded_png = base64.b64encode(png_bytes).decode("ascii")
@@ -2905,6 +2953,9 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
             f"インポート完了: 追加 {imported_count}件 / 更新 {updated_count}件 / "
             f"スキップ {skipped_count}件 / 失敗 {failed_count}件"
         )
+        if key_prefix == "import_research" and not failed_count:
+            st.session_state.pop("research_import", None)
+            st.session_state["active_menu"] = "研究"
         st.rerun()
 
 
@@ -3073,6 +3124,7 @@ MENU_OPTIONS = [
     "一覧",
     "詳細",
     "PDF読書",
+    "研究",
     "インポート",
     "タグ検索",
     "コレクション",
@@ -3112,7 +3164,24 @@ if st.sidebar.button("ログアウト", icon=":material/logout:"):
     st.rerun()
 
 
-if menu == "ゴミ箱":
+if st.session_state.get("return_to_research") == menu:
+    if st.button("研究に戻る", icon=":material/arrow_back:"):
+        st.session_state.pop("research_import", None)
+        st.session_state["active_menu"] = "研究"
+        st.rerun()
+else:
+    st.session_state.pop("return_to_research", None)
+    st.session_state.pop("research_import", None)
+
+if menu == "研究":
+    user_id = get_current_user_id()
+    research_records = fetch_list_records_cached(user_id)
+    render_research(
+        supabase, user_id, research_records, open_paper=open_library_detail, open_pdf=open_library_pdf,
+        filters=lambda: research_filters(user_id, research_records), refresh=clear_library_caches,
+    )
+
+elif menu == "ゴミ箱":
     render_trash(supabase, get_current_user_id(), clear_library_caches)
 
 elif menu == "品質診断":
@@ -3637,6 +3706,15 @@ elif menu == "一覧":
                     render_checked_exports(selected_bulk_records, key_prefix=f"{user_id}_bulk")
                 else:
                     st.caption("対象文献を選択してください。全件の出力は一覧のエクスポートから行えます。")
+
+        if len(selected_bulk_records) >= 2:
+            with toolbar:
+                st.button(
+                    f"論文比較 ({len(selected_bulk_records)})", icon=":material/compare_arrows:",
+                    key="compare_selection", disabled=len(selected_bulk_records) > MAX_PAPERS,
+                    help=f"最大{MAX_PAPERS}件まで比較できます。",
+                    on_click=compare_selection, args=(user_id, selected_bulk_records),
+                )
 
         with doi_popover:
             refresh_candidate_scope("missing_doi_candidates", missing_doi_records)
@@ -4429,6 +4507,11 @@ elif menu == "インポート":
         ),
     )
     existing_records = existing_result.data or []
+
+    if candidates := st.session_state.get("research_import"):
+        st.subheader("研究からの候補")
+        render_import_candidates(candidates, existing_records, key_prefix="import_research")
+        st.stop()
 
     import_tab1, import_tab2, import_tab3, import_tab4 = st.tabs(
         ["BibTeX", "RIS", "DOIリスト", "PDF"]

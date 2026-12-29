@@ -104,6 +104,58 @@ Click a page result to open it in `PDF読書`. This is a session cache, not a
 permanent index. Image-only scans need OCR elsewhere; unreadable, protected or
 oversized files (over 50 MiB) may be skipped. Review the reported omissions.
 
+## Research workspace
+
+Open `研究`, or select 2–100 papers in `一覧` and choose `論文比較`.
+There is no autosave to your account. Before refreshing, logging out or
+switching projects, use `研究ファイルを保存` → `JSONをダウンロード`. Keep
+the previous file until you have reopened the new one. The JSON is plain
+text and **can contain private excerpts, notes, observations and search
+terms**. Keep it private. It excludes PDFs, login credentials and external
+lookup permissions. CSV and Word exports cannot restore a project.
+
+To resume, sign in with the same account and choose `プロジェクト` →
+`研究ファイルを開く` (up to 5 MiB). Check the preview, confirm replacement
+and choose `ファイルを読み込む`. This replaces the session draft, not the
+library. The account check prevents accidental mix-ups, not access to the
+file contents. For deleted or merged items, snapshots remain available
+without redirects to other papers. Restoring the original item reconnects
+its links. A replaced PDF can have different page numbers.
+
+- **論文比較**: compare up to three papers at a time. Leave unknown values
+  blank. Add columns in `比較項目`; units are separate from measured values.
+  `根拠ページ` is the one-based PDF page, not the journal page or article ID.
+  Use `PDF` to check the evidence and `研究に戻る` to resume. CSV includes
+  all selected, available papers. Deselecting hides values; it does not
+  erase them from the project. Deleting a column removes it for all papers.
+- **研究ノート**: choose papers, load saved annotations and citation notes,
+  then select the entries to copy. A drawing with no text links to its page.
+  Only text explicitly stored as selected text is labeled as a quotation.
+  Edit `考察` separately. Word export includes all notes, not just the visible
+  filter. Removing a snapshot does not delete the original annotation.
+- **保存検索**: combine a literal phrase (case/width/whitespace normalized)
+  with tags (all required), collection including descendants, and inclusive
+  years. Select a saved condition and run it to include newly added papers.
+  Check the list of unreadable PDFs. Only the conditions are saved.
+- **引用マップ**: select the citing paper, enter one cited DOI per line or
+  explicitly send the displayed DOI to Crossref for suggestions. Confirm
+  the selected references. Arrows run from citing to cited. The list also
+  shows missing and ambiguous DOIs. Word document usage is separate.
+- **新着・関連**: save a keyword, author or shared missing reference rule.
+  Verify the displayed query, opt in and run a manual check. Keyword and
+  author rules examine up to 25 recent journal articles returned by Crossref;
+  shared references look up the specific DOI without a publication cutoff.
+  Results exclude registered, trashed and explicitly acknowledged items.
+  For a saved rule, mark items as reviewed and download the project again.
+  Use `インポート前に確認` to review editable metadata. Only the final
+  import button writes to the library. No automatic polling, email,
+  attachment download or import occurs.
+
+The two research lookups use [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
+only on explicit requests. The query contains the displayed DOI or search
+terms and date filters, never notes or PDF content. Do not enter private
+information in external queries.
+
 ## Import papers
 
 Use `インポート` for:
