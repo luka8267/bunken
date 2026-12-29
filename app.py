@@ -205,23 +205,42 @@ def apply_app_shell_styles():
     st.markdown(
         """
         <style>
-        :root {
-            --bunken-bg: #f7f8fa;
-            --bunken-surface: #ffffff;
-            --bunken-panel: #fbfcfe;
-            --bunken-border: #d9dee7;
-            --bunken-text: #17202a;
-            --bunken-muted: #5b6675;
-            --bunken-accent: #0f766e;
-            --bunken-accent-soft: #e6f4f1;
-            --bunken-warning: #b7791f;
+        /* Streamlit sets color-scheme on .stApp, which can differ from the OS.
+           On older browsers keep native widget surfaces and system text colors. */
+        .stApp {
+            --bunken-surface: Canvas;
+            --bunken-panel: Canvas;
+            --bunken-border: #8793a1;
+            --bunken-text: CanvasText;
+            --bunken-muted: CanvasText;
+            --bunken-accent: CanvasText;
+            --bunken-accent-soft: Canvas;
+            --bunken-warning: #85500c;
             --bunken-warning-soft: #fff6db;
             --bunken-danger: #b42318;
             --bunken-danger-soft: #fee7e7;
+            --bunken-primary: #0f766e;
         }
-        .stApp {
-            background: var(--bunken-bg);
-            color: var(--bunken-text);
+        @supports (color: light-dark(white, black)) {
+            .stApp {
+                --bunken-surface: light-dark(#ffffff, #191e27);
+                --bunken-panel: light-dark(#fbfcfe, #232a35);
+                --bunken-border: light-dark(#d9dee7, #454e5e);
+                --bunken-text: light-dark(#17202a, #f2f5f8);
+                --bunken-muted: light-dark(#5b6675, #bdc8d6);
+                --bunken-accent: light-dark(#0f766e, #79e0d1);
+                --bunken-accent-soft: light-dark(#e6f4f1, #163c3c);
+                --bunken-warning: light-dark(#85500c, #ffdb86);
+                --bunken-warning-soft: light-dark(#fff6db, #413218);
+                --bunken-danger: light-dark(#b42318, #ffb3ad);
+                --bunken-danger-soft: light-dark(#fee7e7, #492326);
+                background: light-dark(#f7f8fa, #0e1117);
+                color: var(--bunken-text);
+            }
+            section[data-testid="stSidebar"] {
+                background: var(--bunken-surface);
+                color: var(--bunken-text);
+            }
         }
         .stMain .block-container {
             max-width: 1480px;
@@ -229,8 +248,14 @@ def apply_app_shell_styles():
             padding-bottom: 2rem;
         }
         section[data-testid="stSidebar"] {
-            background: #ffffff;
             border-right: 1px solid var(--bunken-border);
+        }
+        section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
+            opacity: 1;
+        }
+        section[data-testid="stSidebar"] a[href^="mailto:"] {
+            color: var(--bunken-accent);
+            overflow-wrap: anywhere;
         }
         .stApp h1, .stApp h2, .stApp h3 {
             letter-spacing: 0;
@@ -316,8 +341,9 @@ def apply_app_shell_styles():
         }
         div[data-testid="stButton"] > button[kind="primary"],
         div[data-testid="stDownloadButton"] > button[kind="primary"] {
-            background: var(--bunken-accent);
-            border-color: var(--bunken-accent);
+            background: var(--bunken-primary);
+            border-color: var(--bunken-primary);
+            color: #ffffff;
         }
         .stTabs [data-baseweb="tab-list"] {
             gap: 0.35rem;
@@ -328,6 +354,7 @@ def apply_app_shell_styles():
             border-bottom: none;
             border-radius: 7px 7px 0 0;
             background: var(--bunken-surface);
+            color: var(--bunken-text);
             padding: 0.35rem 0.75rem;
             height: 2.2rem;
             font-size: 0.86rem;
@@ -367,7 +394,7 @@ def apply_app_shell_styles():
         }
         .bunken-paper-title {
             font-weight: 750;
-            color: #102033;
+            color: var(--bunken-text);
             font-size: 0.9rem;
             line-height: 1.25;
             margin-bottom: 0.2rem;
@@ -423,6 +450,12 @@ def apply_app_shell_styles():
             .stMain .block-container {
                 padding-left: 0.75rem;
                 padding-right: 0.75rem;
+            }
+            .stApp :is([data-testid="stTextInputRootElement"],
+                       [data-testid="stNumberInputContainer"],
+                       [data-testid="stTextAreaRootElement"],
+                       [data-baseweb="select"] > div:first-child):not(:focus-within) {
+                border-color: light-dark(#828d9b, #737f90);
             }
             [data-testid="stColumn"]:has(.st-key-list_pane_all_library) {
                 display: none;
@@ -3092,6 +3125,8 @@ def fetch_url_metadata(url):
     return title, authors, journal, year, volume, issue, pages, publisher, doi
 
 
+apply_app_shell_styles()
+
 if "user_id" not in st.session_state:
     promote_url_fragment_to_query_params()
 
@@ -3168,7 +3203,6 @@ if "user_id" not in st.session_state:
     st.stop()
 
 
-apply_app_shell_styles()
 st.sidebar.title("bunken")
 post_action_success = st.session_state.pop("post_action_success", None)
 if post_action_success:

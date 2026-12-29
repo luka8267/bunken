@@ -38,6 +38,9 @@ curl.exe -I http://127.0.0.1:8501
 Manual smoke test:
 
 - login
+- At phone width, switch between light and dark themes. Check the sign-in
+  and add-paper labels, sidebar menu and close button, account link, and
+  selected and unselected papers. Verify text stays readable after typing.
 - add/search/list a paper
 - open 3-pane list
 - change list pages, select papers on two pages, then restrict to a nested collection
