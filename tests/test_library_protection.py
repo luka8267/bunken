@@ -147,6 +147,47 @@ class ProtectionTests(TestCase):
         self.assertEqual(paper_utils.search_user_papers(db, "u1", "").data, active)
         self.assertEqual(paper_utils.find_existing_user_paper_by_doi(db, "u1", "10.1000/1"), hidden)
 
+    def test_registration_prioritizes_doi_across_all_pages_and_trash_for_this_user_only(self):
+        base = {"user_id": "u1", "year": 2026, "title": "Study X", "doi": ""}
+        trash = {**base, "id": "trash", "status": protect.TRASH_STATUS, "doi": "doi.org/10.1000/A%2B"}
+        active = {**trash, "id": "active", "status": "未読", "title": "Different title"}
+        db = FakeSupabase({"paper_items_view": [
+            *[{**base, "id": str(i)} for i in range(501)], trash, active, {**active, "user_id": "u2"},
+        ]})
+        self.assertEqual(paper_utils.find_registration_matches(
+            db, "u1", "Study X", 2026, "https://doi.org/10.1000/a+",
+        ), ("doi", [active, trash]))
+        self.assertEqual(paper_utils.find_registration_matches(db, "u1", "", None, "10.1000/a")[1], [])
+        self.assertEqual(paper_utils.find_registration_matches(db, "u3", "Study X", 2026, "")[1], [])
+
+    def test_registration_title_checks_preserve_distinct_dois_and_years(self):
+        paper = {"user_id": "u1", "id": "p", "title": "Ｓｔｕｄｙ  X", "doi": "10.1234/y", "year": 2026}
+        no_year = {**paper, "id": "no-year", "year": None, "doi": None, "status": protect.TRASH_STATUS}
+        db = FakeSupabase({"paper_items_view": [paper, no_year]})
+        find = paper_utils.find_registration_matches
+        self.assertEqual(find(db, "u1", " study x ", 2026, ""), ("title", [paper, no_year]))
+        self.assertEqual(find(db, "u1", "study x", None, "")[1], [paper, no_year])
+        self.assertEqual(find(db, "u1", "study x", 2025, "")[1], [no_year])
+        self.assertEqual(find(db, "u1", "study x", 2026, "10.1234/z")[1], [no_year])
+
+    def test_registration_preserves_version_and_never_retries_parent_after_child_failure(self):
+        item = {"id": "new", "updated_at": "v1"}
+        db = FakeSupabase({"items": [item]}, failures={
+            "creators": paper_utils.APIError({"message": 'relation "creators" does not exist'}),
+        })
+        args = (db, "u1", "Title", "A", "J", None, "", "", None, None, "未読", "", 1)
+        with self.assertRaises(paper_utils.PartialPaperCreation) as partial:
+            paper_utils.create_user_paper(*args)
+        self.assertEqual(partial.exception.paper, {**item, "item_id": "new"})
+        self.assertEqual(partial.exception.failed_fields, ["著者"])
+        self.assertEqual([c[0] for c in db.calls if c[1] == "insert"], ["items", "creators"])
+        self.assertIsNone(db.calls[0][2]["year"])
+        db.calls.clear()
+        db.failures["items"] = paper_utils.APIError({"message": 'permission denied for table items'})
+        with self.assertRaises(paper_utils.APIError):
+            paper_utils.create_user_paper(*args)
+        self.assertEqual([c[0] for c in db.calls if c[1] == "insert"], ["items"])
+
     def test_next_order_reserves_the_position_of_the_latest_trashed_item(self):
         db = FakeSupabase({"paper_items_view": [
             {"user_id": "u2", "display_order": 102},

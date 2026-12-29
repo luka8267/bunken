@@ -490,7 +490,7 @@ def _active_only(result):
     return result
 
 
-def _paper_pages(supabase, table, user_id, columns, *, trash=False):
+def _paper_pages(supabase, table, user_id, columns, *, trash=False, include_trashed=False):
     rows = []
     offset = 0
     while True:
@@ -506,7 +506,7 @@ def _paper_pages(supabase, table, user_id, columns, *, trash=False):
         offset += len(page.data or [])
         if offset >= page.count:
             page.data = rows
-            if not trash:
+            if not trash and not include_trashed:
                 _active_only(page)
             page.count = len(page.data)
             return page
@@ -700,6 +700,35 @@ def find_existing_user_paper_by_doi(supabase, user_id, doi, columns="id, title")
     return next((row for row in matches if row.get("status") != TRASH_STATUS), matches[0] if matches else None)
 
 
+def find_registration_matches(supabase, user_id, title, year, doi):
+    """Check a fresh, owner-scoped projection including Trash before a manual insert."""
+    columns = "id, title, year, doi, status"
+    try:
+        rows = _paper_pages(supabase, PAPER_ITEMS_VIEW, user_id, columns, include_trashed=True).data
+    except APIError as error:
+        if not is_missing_relation_error(error) or is_permission_error(error):
+            raise
+        rows = _paper_pages(supabase, "papers", user_id, columns, include_trashed=True).data
+
+    doi_key = normalize_doi(doi).casefold()
+    title_key = normalize_title_for_match(title)
+    doi_matches, title_matches = [], []
+    for row in rows:
+        other_doi = normalize_doi(row.get("doi")).casefold()
+        if doi_key and other_doi:
+            if doi_key == other_doi:
+                doi_matches.append(row)
+            continue
+        other_year = normalize_json_value(row.get("year"))
+        if year and other_year and str(year) != str(other_year):
+            continue
+        if title_key and title_key == normalize_title_for_match(normalize_text_db_value(row.get("title"))):
+            title_matches.append(row)
+    if doi_matches:
+        return "doi", sorted(doi_matches, key=lambda row: row.get("status") == TRASH_STATUS)
+    return "title", title_matches
+
+
 def get_next_display_order(supabase, user_id):
     # A hidden paper keeps its original position when it returns from Trash.
     def highest(table):
@@ -773,6 +802,15 @@ def create_item_creator_rows(supabase, item_id, authors):
         )
 
 
+class PartialPaperCreation(RuntimeError):
+    """The item exists. Do not retry its insert when a related write fails."""
+
+    def __init__(self, paper, failed_fields):
+        super().__init__("文献の関連情報を一部保存できませんでした。")
+        self.paper = paper
+        self.failed_fields = failed_fields
+
+
 def create_item_backed_paper(
     supabase,
     user_id,
@@ -798,7 +836,7 @@ def create_item_backed_paper(
         "item_type": item_type or "journalArticle",
         "title": title,
         "publication_title": journal,
-        "year": int(year),
+        "year": int(year) if year is not None else None,
         "doi": doi or None,
         "url": url or None,
         "abstract_note": notes,
@@ -823,11 +861,22 @@ def create_item_backed_paper(
         .insert(item_payload)
         .execute()
     )
-    item_id = item_result.data[0]["id"]
-    create_item_creator_rows(supabase, item_id, authors)
-    create_attachment_row(supabase, user_id, item_id, "pdf", pdf_path)
-    create_attachment_row(supabase, user_id, item_id, "supporting", supporting_path)
-    return {"id": str(item_id), "item_id": item_id}
+    item = item_result.data[0]
+    item_id = item["id"]
+    paper = {"id": str(item_id), "item_id": item_id, "updated_at": item.get("updated_at")}
+    failed = []
+    try:
+        create_item_creator_rows(supabase, item_id, authors)
+    except Exception as error:
+        failed.append(("著者", error))
+    for kind, path, label in (("pdf", pdf_path, "PDF"), ("supporting", supporting_path, "サポーティング資料")):
+        try:
+            create_attachment_row(supabase, user_id, item_id, kind, path)
+        except Exception as error:
+            failed.append((label, error))
+    if failed:
+        raise PartialPaperCreation(paper, [label for label, _ in failed]) from failed[0][1]
+    return paper
 
 
 def create_legacy_paper(
@@ -857,7 +906,7 @@ def create_legacy_paper(
                 "title": title,
                 "authors": "; ".join(authors) if isinstance(authors, list) else authors,
                 "journal": journal,
-                "year": int(year),
+                "year": int(year) if year is not None else None,
                 "doi": doi or None,
                 "url": url or None,
                 "pdf_path": pdf_path,
@@ -916,7 +965,7 @@ def create_user_paper(
                 item_type,
             )
         except APIError as error:
-            if not is_missing_metadata_column_error(error):
+            if not is_missing_metadata_column_error(error) or is_permission_error(error):
                 raise
             return create_item_backed_paper(
                 supabase,
@@ -934,7 +983,7 @@ def create_user_paper(
                 display_order,
             )
     except APIError as error:
-        if not is_missing_relation_error(error) and "items" not in str(error).lower():
+        if not is_missing_relation_error(error) or is_permission_error(error):
             raise
 
     return create_legacy_paper(

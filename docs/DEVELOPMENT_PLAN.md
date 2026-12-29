@@ -112,6 +112,21 @@ on merge. Missing sources are flagged; restored keys reconnect. Discovery
 is opt-in and runs on demand, not on a scheduler. See the
 [user manual](USER_MANUAL.md#research-workspace) for limits and recovery.
 
+### Phase 7: continuous registration and organization
+
+The `追加` screen uses the existing owner-scoped library, collection links,
+and recoverable Trash. It does not require a new table or migration.
+
+| Order | Deliverable | Acceptance check |
+| --- | --- | --- |
+| 7-1 | Independent drafts for sequential manual entries | Register from a DOI with two uploads, then enter a second title without carrying over any metadata, files or notes. |
+| 7-2 | Multiple destination collections | Pick nested paths, verify opt-in reuse, and stop before upload if a selected destination disappeared. |
+| 7-3 | Duplicate review | Check active and trashed papers, block normalized DOI collisions, and recheck title matches on explicit confirmation. |
+| 7-4 | Undo the latest registration | Preserve the next draft, refuse conflicting edits or Word citations and restore the item from Trash. |
+
+These checks run in the application before saving; they do not introduce a
+database uniqueness constraint for simultaneous writes from other clients.
+
 ## Smoke test checklist
 
 Run this before pushing app changes:

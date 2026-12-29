@@ -17,8 +17,27 @@ Use `追加` to add papers by:
 - PDF upload
 - supporting file upload
 
-Use tags and reading status when adding a paper if you already know how it
-should be organized.
+Enter a title or DOI. Use the lookup beside the DOI or URL to fill the
+bibliographic fields. Review the result and expand the publication details,
+attachments or notes as needed. Select one or more paths in
+`追加先コレクション` or leave it blank. Only `次の文献も同じ追加先にする`
+carries that selection into the next entry.
+
+`文献を追加` checks your library and Trash before uploading files. A matching
+DOI blocks the insert. When a DOI is missing on either side, the same title
+and matching or unknown year require confirmation. Use `別の文献として追加`
+only for a distinct paper. A failed check or insert keeps the draft. If a
+connection drops, check your library before resubmitting.
+
+A successful insert clears the form, including both uploads, DOI and URL
+suggestions, tags and memo. Status returns to `未読` and year is blank.
+If related information could not be saved, use `詳細を見る` to fix that
+paper instead of inserting a second copy.
+
+While still on `追加`, `追加を取り消す` moves only the latest addition to
+Trash and keeps the next draft intact. Files and classifications stay with
+the paper. Use `ゴミ箱` → `復元` to bring it back. Undo is not available
+without a versioned item. It stops on a conflicting edit or Word citation.
 
 ### Chrome / Brave extension
 
@@ -171,6 +190,11 @@ duplicate candidates are shown. For duplicates, choose:
 - スキップ
 - 既存を更新
 - 別文献として追加
+
+After a complete import, only the processed input and its tags are reset.
+Other tabs and unused pasted text are untouched. Failed, skipped or partial
+rows leave the batch available for review. For a partial save, correct the
+existing entry instead of creating another copy.
 
 ## Improve data quality
 

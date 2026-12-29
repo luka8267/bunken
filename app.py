@@ -58,15 +58,16 @@ import paper_utils as paper_utils_module  # noqa: E402
 if any(not hasattr(paper_utils_module, name) for name in (
     "normalize_paper_metadata_edit", "normalize_publication_pages", "attach_author_lists",
     "CitedPaperError", "update_reading_status", "fetch_trashed_papers", "fill_publication_gaps",
-    "author_rows_for_input", "drawing_comments",
+    "author_rows_for_input", "drawing_comments", "find_registration_matches", "PartialPaperCreation",
 )):
     import importlib
 
     importlib.reload(paper_utils_module)
 
 from bibliography_ui import render_bibliography_review  # noqa: E402
+from library_add_ui import render_add_paper  # noqa: E402
 from library_collections import CollectionTree, load_memberships, scoped_papers, visible_counts  # noqa: E402
-from library_protection import LibraryConflict, TRASH_STATUS, read_item  # noqa: E402
+from library_protection import LibraryConflict, read_item  # noqa: E402
 from library_protection_ui import render_history, render_trash  # noqa: E402
 from library_quality import (  # noqa: E402
     apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
@@ -93,7 +94,6 @@ from paper_utils import (  # noqa: E402
     fetch_pdf_annotations,
     fetch_document_citations,
     fetch_paper_collection_ids,
-    find_existing_user_paper_by_doi,
     describe_duplicate_group,
     fetch_user_papers,
     fetch_user_papers_by_ids,
@@ -144,18 +144,7 @@ pdf_drawing_canvas = components.declare_component(
     path=PDF_DRAWING_COMPONENT_DIR,
 )
 
-DOI_FORM_FIELDS = (
-    "title",
-    "authors",
-    "journal",
-    "year",
-    "volume",
-    "issue",
-    "pages",
-    "publisher",
-)
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.IGNORECASE)
-URL_FORM_FIELDS = (*DOI_FORM_FIELDS, "doi")
 SUPPORTING_FILE_TYPES = [
     "pdf",
     "zip",
@@ -274,8 +263,12 @@ def apply_app_shell_styles():
             padding-block: 0.4rem;
             line-height: 1.4;
         }
-        .st-key-library_filters, .st-key-library_toolbar, .st-key-research_actions {
+        .st-key-library_filters, .st-key-library_toolbar, .st-key-research_actions,
+        .st-key-add_actions, .st-key-add_identifiers {
             row-gap: 0.5rem;
+        }
+        .st-key-add_actions [data-testid="stText"] {
+            overflow-wrap: anywhere;
         }
         .research-source {
             padding: 0.5rem 0;
@@ -2754,10 +2747,13 @@ def create_imported_paper(candidate, user_id, tags_text="", pdf_file=None):
         normalized["publisher"],
     )
     if tags_text:
-        if created_paper.get("item_id"):
-            save_tags_for_item(supabase, user_id, created_paper["item_id"], tags_text)
-        else:
-            save_tags_for_paper(supabase, user_id, created_paper["id"], tags_text)
+        try:
+            if created_paper.get("item_id"):
+                save_tags_for_item(supabase, user_id, created_paper["item_id"], tags_text)
+            else:
+                save_tags_for_paper(supabase, user_id, created_paper["id"], tags_text)
+        except Exception as error:
+            raise paper_utils_module.PartialPaperCreation(created_paper, ["タグ"]) from error
     return created_paper
 
 
@@ -2793,7 +2789,12 @@ def update_existing_paper_from_import(existing_record, candidate, user_id, pdf_f
         )
 
 
-def render_import_candidates(candidates, existing_records, key_prefix, pdf_files=None):
+def import_widget_key(name):
+    revision = st.session_state.get("import_revisions", {}).get(name, 0)
+    return f"{name}_{revision}" if revision else name
+
+
+def render_import_candidates(candidates, existing_records, key_prefix, pdf_files=None, *, source_key=None):
     normalized_candidates = [normalize_import_candidate(candidate) for candidate in candidates]
     if not normalized_candidates:
         st.write("インポート候補はありません。")
@@ -2830,7 +2831,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
     edited_rows = st.data_editor(
         pd.DataFrame(preview_rows),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         disabled=["番号", "不足項目", "取得状況", "判定", "信頼度", "既存ID"],
         column_config={
             "重複時の処理": st.column_config.SelectboxColumn(
@@ -2838,7 +2839,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 options=["スキップ", "既存を更新", "別文献として追加", "追加"],
             )
         },
-        key=f"{key_prefix}_editor",
+        key=import_widget_key(f"{key_prefix}_editor"),
     )
     duplicate_count = sum(1 for duplicate in duplicate_details if duplicate)
     if duplicate_count:
@@ -2864,13 +2865,13 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
             )
         if compare_rows:
             with st.expander("既存文献との差分を確認"):
-                st.dataframe(pd.DataFrame(compare_rows), hide_index=True, use_container_width=True)
+                st.dataframe(pd.DataFrame(compare_rows), hide_index=True, width="stretch")
 
     import_tags = st.text_input(
         "インポート時に追加するタグ（任意・カンマ区切り）",
-        key=f"{key_prefix}_tags",
+        key=import_widget_key(f"{key_prefix}_tags"),
     )
-    if st.button("選択内容でインポート", key=f"{key_prefix}_apply"):
+    if st.button("選択内容でインポート", key=import_widget_key(f"{key_prefix}_apply")):
         user_id = get_current_user_id()
         try:
             trashed = paper_utils_module.fetch_trashed_papers(
@@ -2881,6 +2882,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
             st.error("ゴミ箱との重複を確認できません。再読み込みしてからお試しください。")
             return
         trash_matches = 0
+        partial_rows = []
         imported_count = 0
         skipped_count = 0
         updated_count = 0
@@ -2936,19 +2938,36 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 if current_match and action != "別文献として追加":
                     skipped_count += 1
                     continue
-                create_imported_paper(
-                    candidate,
-                    user_id,
-                    tags_text=import_tags,
-                    pdf_file=pdf_file,
-                )
+                try:
+                    create_imported_paper(candidate, user_id, tags_text=import_tags, pdf_file=pdf_file)
+                except paper_utils_module.PartialPaperCreation as error:
+                    logger.exception("Incomplete related data for imported item")
+                    partial_rows.append(f"{index + 1}行目（{'・'.join(error.failed_fields)}）")
+                except Exception:
+                    logger.exception("Could not confirm imported item")
+                    failed_count += 1
+                    continue
                 imported_count += 1
             seen_records.append(candidate)
         clear_library_caches()
+        warnings = []
         if trash_matches:
-            st.session_state["post_action_warning"] = (
+            warnings.append(
                 f"ゴミ箱と一致した{trash_matches}件は追加しませんでした。ゴミ箱から復元できます。"
             )
+        if partial_rows:
+            warnings.append(
+                "文献は追加済みです。再登録せず、詳細で次の項目を確認してください：" + "、".join(partial_rows)
+            )
+        if failed_count:
+            warnings.append("失敗した行は、再登録の前に一覧で登録状況を確認してください。")
+        if warnings:
+            st.session_state["post_action_warning"] = " ".join(warnings)
+        # Leave other tabs, unused pasted text and any unfinished batch intact.
+        if source_key and not (skipped_count or failed_count or partial_rows) and (imported_count or updated_count):
+            revisions = st.session_state.setdefault("import_revisions", {})
+            for name in (source_key, f"{key_prefix}_tags", f"{key_prefix}_editor", f"{key_prefix}_apply"):
+                revisions[name] = revisions.get(name, 0) + 1
         st.session_state["post_action_success"] = (
             f"インポート完了: 追加 {imported_count}件 / 更新 {updated_count}件 / "
             f"スキップ {skipped_count}件 / 失敗 {failed_count}件"
@@ -2956,7 +2975,8 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         if key_prefix == "import_research" and not failed_count:
             st.session_state.pop("research_import", None)
             st.session_state["active_menu"] = "研究"
-        st.rerun()
+        return True
+    return False
 
 
 def fetch_url_metadata(url):
@@ -3151,6 +3171,9 @@ menu = st.sidebar.selectbox(
     index=MENU_OPTIONS.index(st.session_state["active_menu"]),
 )
 st.session_state["active_menu"] = menu
+if menu != "追加":
+    for key in ("last_added_paper", "add_match_review", "add_feedback"):
+        st.session_state.pop(key, None)
 
 render_chrome_extension_download_sidebar()
 st.sidebar.divider()
@@ -3193,106 +3216,11 @@ elif menu == "品質診断":
     )
 
 elif menu == "追加":
-    user_id = get_current_user_id()
-    st.header("文献追加")
-
-    title = st.text_input("タイトル", value=st.session_state.get("title", ""))
-    authors = st.text_input("著者", value=st.session_state.get("authors", ""))
-    journal = st.text_input("雑誌", value=st.session_state.get("journal", ""))
-    year = st.number_input("年", value=int(st.session_state.get("year", 2024)), step=1)
-    meta_col1, meta_col2 = st.columns(2)
-    with meta_col1:
-        volume = st.text_input("巻", value=st.session_state.get("volume", ""))
-        pages = st.text_input("ページ / 論文番号", value=st.session_state.get("pages", ""))
-    with meta_col2:
-        issue = st.text_input("号", value=st.session_state.get("issue", ""))
-        publisher = st.text_input("出版社", value=st.session_state.get("publisher", ""))
-    pdf_file = st.file_uploader("PDFアップロード", type=["pdf"])
-    supporting_file = st.file_uploader(
-        "サポーティング資料アップロード",
-        type=SUPPORTING_FILE_TYPES,
+    render_add_paper(
+        supabase, get_current_user_id(), fetch_doi=fetch_doi, fetch_url=fetch_url_metadata,
+        normalize_url=normalize_url, file_types=SUPPORTING_FILE_TYPES,
+        get_collections=fetch_collections_cached, clear_caches=clear_library_caches, open_paper=open_library_detail,
     )
-    doi = st.text_input("DOI", value=st.session_state.get("doi", ""))
-    url = st.text_input("URL", value=st.session_state.get("url", ""))
-
-    if st.button("DOIで候補を取得"):
-        result = fetch_doi(doi)
-        if result:
-            for field_name, value in zip(DOI_FORM_FIELDS, result):
-                st.session_state[field_name] = value
-            st.rerun()
-        st.error("DOIから文献情報を取得できませんでした。DOIを確認してください。")
-
-    if st.button("URLで候補を取得"):
-        result = fetch_url_metadata(url)
-        if result:
-            for field_name, value in zip(URL_FORM_FIELDS, result):
-                st.session_state[field_name] = value
-            st.session_state["url"] = normalize_url(url)
-            st.rerun()
-        st.error("URLから文献情報を取得できませんでした。ページURLを確認してください。")
-
-    tags = st.text_input("タグ（カンマ区切り）")
-    status = st.selectbox("読書ステータス", READING_STATUSES)
-    notes = st.text_area("抄録メモ", height=150)
-
-    if st.button("文献を追加"):
-        normalized_doi = normalize_doi(doi)
-        normalized_url = normalize_url(url)
-
-        if normalized_doi:
-            try:
-                existing = find_existing_user_paper_by_doi(supabase, user_id, normalized_doi)
-            except Exception:
-                logger.exception("Failed to check existing DOI before import")
-                st.error("DOIの登録状況を確認できないため、保存を中止しました。再度お試しください。")
-                st.stop()
-
-            if existing:
-                if existing.get("status") == TRASH_STATUS:
-                    st.warning("このDOIの文献はゴミ箱にあります。メニューの「ゴミ箱」から復元できます。")
-                else:
-                    st.warning("このDOIの文献はすでに登録されています。")
-                st.stop()
-
-        try:
-            pdf_path = upload_pdf_to_storage(supabase, pdf_file, user_id) if pdf_file else None
-            supporting_path = (
-                upload_supporting_file_to_storage(supabase, supporting_file, user_id)
-                if supporting_file
-                else None
-            )
-
-            next_order = get_next_display_order(supabase, user_id)
-            created_paper = create_user_paper(
-                supabase,
-                user_id,
-                title,
-                authors,
-                journal,
-                year,
-                normalized_doi,
-                normalized_url,
-                pdf_path,
-                supporting_path,
-                status,
-                notes,
-                next_order,
-                volume,
-                issue,
-                pages,
-                publisher,
-            )
-            if created_paper.get("item_id"):
-                save_tags_for_item(supabase, user_id, created_paper["item_id"], tags)
-            else:
-                save_tags_for_paper(supabase, user_id, created_paper["id"], tags)
-            clear_library_caches()
-            st.success("文献を追加しました。")
-        except Exception:
-            logger.exception("Failed to add paper")
-            st.error("文献を追加できませんでした。入力内容を確認して、もう一度お試しください。")
-
 
 elif menu == "検索":
     user_id = get_current_user_id()
@@ -4510,76 +4438,78 @@ elif menu == "インポート":
 
     if candidates := st.session_state.get("research_import"):
         st.subheader("研究からの候補")
-        render_import_candidates(candidates, existing_records, key_prefix="import_research")
+        if render_import_candidates(candidates, existing_records, key_prefix="import_research"):
+            st.rerun()
         st.stop()
 
     import_tab1, import_tab2, import_tab3, import_tab4 = st.tabs(
-        ["BibTeX", "RIS", "DOIリスト", "PDF"]
+        ["BibTeX", "RIS", "DOIリスト", "PDF"], key="import_tabs", on_change="rerun",
     )
     with import_tab1:
         bibtex_file = st.file_uploader(
             "BibTeXファイル",
             type=["bib", "txt"],
-            key="import_bibtex_file",
+            key=import_widget_key("import_bibtex_file"),
         )
         bibtex_text = st.text_area(
             "またはBibTeXを貼り付け",
             height=180,
-            key="import_bibtex_text",
+            key=import_widget_key("import_bibtex_text"),
         )
         source_text = bibtex_text
         if bibtex_file:
             source_text = bibtex_file.getvalue().decode("utf-8", errors="ignore")
         bibtex_candidates = parse_bibtex_entries(source_text)
-        render_import_candidates(
+        bibtex_submitted = render_import_candidates(
             bibtex_candidates,
             existing_records,
             key_prefix="import_bibtex",
+            source_key="import_bibtex_file" if bibtex_file else "import_bibtex_text",
         )
 
     with import_tab2:
         ris_file = st.file_uploader(
             "RISファイル",
             type=["ris", "txt"],
-            key="import_ris_file",
+            key=import_widget_key("import_ris_file"),
         )
         ris_text_input = st.text_area(
             "またはRISを貼り付け",
             height=180,
-            key="import_ris_text",
+            key=import_widget_key("import_ris_text"),
         )
         source_text = ris_text_input
         if ris_file:
             source_text = ris_file.getvalue().decode("utf-8", errors="ignore")
         ris_candidates = parse_ris_entries(source_text)
-        render_import_candidates(
+        ris_submitted = render_import_candidates(
             ris_candidates,
             existing_records,
             key_prefix="import_ris",
+            source_key="import_ris_file" if ris_file else "import_ris_text",
         )
 
     with import_tab3:
         doi_text = st.text_area(
             "DOIを1行に1件ずつ入力",
             height=180,
-            key="import_doi_text",
+            key=import_widget_key("import_doi_text"),
         )
-        doi_values = [
-            extract_doi(line) or normalize_doi(line)
-            for line in doi_text.splitlines()
-            if (extract_doi(line) or normalize_doi(line))
-        ]
-        invalid_doi_lines = [
-            line.strip()
-            for line in doi_text.splitlines()
-            if line.strip() and not (extract_doi(line) or normalize_doi(line))
-        ]
+        doi_values, invalid_doi_lines = [], []
+        for line in doi_text.splitlines():
+            if not line.strip():
+                continue
+            doi = normalize_doi(line)
+            if DOI_RE.fullmatch(doi):
+                doi_values.append(doi)
+            else:
+                invalid_doi_lines.append(line.strip())
         if invalid_doi_lines:
             st.warning("DOIとして読めない行があります。")
             st.dataframe(
                 pd.DataFrame({"入力行": invalid_doi_lines, "理由": "DOI形式ではありません"}),
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
         doi_candidates = []
         if doi_values:
@@ -4607,10 +4537,11 @@ elif menu == "インポート":
                                 "import_error": "Crossrefからメタデータを取得できませんでした",
                             }
                         )
-        render_import_candidates(
+        doi_submitted = render_import_candidates(
             doi_candidates,
             existing_records,
             key_prefix="import_doi",
+            source_key=None if invalid_doi_lines else "import_doi_text",
         )
 
     with import_tab4:
@@ -4618,7 +4549,7 @@ elif menu == "インポート":
             "PDFファイル",
             type=["pdf"],
             accept_multiple_files=True,
-            key="import_pdf_files",
+            key=import_widget_key("import_pdf_files"),
         )
         pdf_candidates = []
         if pdf_files:
@@ -4658,12 +4589,17 @@ elif menu == "インポート":
                                 "import_error": "PDFからDOIを抽出できませんでした",
                             }
                         )
-        render_import_candidates(
+        pdf_submitted = render_import_candidates(
             pdf_candidates,
             existing_records,
             key_prefix="import_pdf",
             pdf_files=pdf_files,
+            source_key="import_pdf_files",
         )
+
+    # Rerunning inside the first tab discards widget state for the tabs after it.
+    if any((bibtex_submitted, ris_submitted, doi_submitted, pdf_submitted)):
+        st.rerun()
 
 
 elif menu == "タグ検索":
@@ -5090,6 +5026,14 @@ elif menu == "重複確認":
                                     user_id,
                                     backup,
                                 )
+                            except paper_utils_module.PartialPaperCreation as error:
+                                logger.exception("Incomplete related data for restored item")
+                                clear_library_caches()
+                                st.session_state["post_action_warning"] = (
+                                    "統合元は再作成済みです。文献詳細で次の項目を確認してください："
+                                    + "・".join(error.failed_fields)
+                                )
+                                st.rerun()
                             except Exception:
                                 logger.exception("Failed to restore duplicate from backup")
                                 st.error("統合元を再作成できませんでした。時間をおいてもう一度お試しください。")
