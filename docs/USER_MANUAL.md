@@ -58,7 +58,9 @@ explicit selection. Batch import does not fetch PDF files.
 
 ## Manage the library
 
-Use `一覧` for normal library work.
+Use `一覧` for normal library work. On phones you can switch screens in the
+top menu when the sidebar is closed. The sidebar still contains account and
+add-in settings.
 
 - Left pane: collections, tags and smart filters. On narrow screens use `絞り込み`.
 - Center pane: click a paper to open it, or use `選択` to add it to a bulk
@@ -119,16 +121,41 @@ For full-text search, filter the list in `一覧` and enable `全文検索`. Sea
 reading notes, citation notes and saved annotations, including marker comments.
 From the `読書` pane, open a comment's page or add it to citation notes. Leave the PDF checkbox
 enabled to read the text and embedded annotations of your attached PDFs too.
-Click a page result to open it in `PDF読書`. This is a session cache, not a
-permanent index. Image-only scans need OCR elsewhere; unreadable, protected or
-oversized files (over 50 MiB) may be skipped. Review the reported omissions.
+Click a page result to open it in `PDF読書`. Library and research searches
+reuse text from the same account, file path, paper and revision in a bounded
+16 MiB session cache, not a permanent index. Clear it from the full-text
+results or sign out. Unreadable, protected or oversized files (over 50 MiB)
+may be skipped. Review the reported omissions.
+
+For scanned pages enable both PDF search and `画像ページも文字認識（OCR・日英）`.
+This runs in the app process without sending images to an external OCR API.
+Only pages without extractable body text are recognized; images on a page
+with a text layer, even just a page number, are not OCR targets. At most
+12 pages are processed per search. Repeat the search for pending pages while
+they remain in the cache. Narrow the scope if a large batch exceeds the
+cache. Unreadable pages are reported separately, not retried ahead of other
+papers. To retry them, clear the full-text cache in the library and search
+again. OCR is approximate: check the original before quoting. No PDF is
+modified. OCR is off by default and is not part of a saved search rule.
 
 ## Research workspace
 
 Open `研究`, or select 2–100 papers in `一覧` and choose `論文比較`.
-There is no autosave to your account. Before refreshing, logging out or
-switching projects, use `研究ファイルを保存` → `JSONをダウンロード`. Keep
-the previous file until you have reopened the new one. The JSON is plain
+On a private device, open `自動保存と復元` → `この端末で自動保存を開始`.
+The browser stores one unencrypted draft for this account in IndexedDB.
+Leave the edited field and check the save timestamp before closing the tab;
+uncommitted keystrokes are not saved. After reloading and signing in, choose
+`下書きを復元` and confirm. Another tab, a new project or a JSON import cannot
+silently overwrite this draft. `今の内容で保存` replaces the device copy only
+after confirmation. Stopping autosave retains the last draft. Deleting it does
+not change the open project or any library record.
+
+There is no autosave to your Supabase account. The local draft remains after
+sign-out and is not secure against anyone with access to the browser profile.
+Do not use it on shared computers. A different browser, app origin, device,
+storage restrictions, private browsing or clearing site data can make it
+unavailable. Make separate backups with `研究ファイルを保存` → `JSONをダウンロード`.
+Keep the previous file until you have reopened the new one. The JSON is plain
 text and **can contain private excerpts, notes, observations and search
 terms**. Keep it private. It excludes PDFs, login credentials and external
 lookup permissions. CSV and Word exports cannot restore a project.
@@ -183,6 +210,15 @@ Use `インポート` for:
 - RIS
 - DOI list
 - PDF files
+
+The DOI list groups repeated DOIs. The DOI and PDF tabs share Crossref
+results during this preview, including failed requests. Editing a tag or
+switching tabs does not resend the same DOI. Open `取得できない理由` for details.
+`失敗したDOIだけ再取得` retries only failed lookups from the original input,
+never a database write. Correct the source list to look up a different DOI.
+Verify the edited preview again after retrying. Removing all inputs
+or leaving Import clears the lookup cache. The app rechecks the current
+library and Trash before writing.
 
 Before importing, review the editable preview table. Missing fields and
 duplicate candidates are shown. For duplicates, choose:
@@ -254,7 +290,16 @@ In Word:
 9. Use the document citation panel to check synced citations.
 
 In the web app, open `文書引用` to see which Word documents use each paper and
-the text around each citation.
+the text around each citation. Open `全…文書の同期状況` for a read-only summary
+or use `要確認の文書のみ`. Open a document and filter by missing context,
+unresolved reference, absent citation item or invalid/duplicate position.
+Search also applies to the filtered rows. CSV includes all matching citations
+across pages, one row per cited item, with reasons in `要確認`.
+Use `文書の引用スタイル` to adjust CSL settings.
+A library read error is not evidence of a deleted paper. Only records received
+by the app are visible here. Check the add-in for offline or failed uploads,
+then use `参考文献を更新` in Word and `再読み込み` in the web app. The timestamp
+is the document record's last update, not proof of a complete sync.
 
 If a cited paper was merged, use `参考文献を更新` in Word. Check the old and
 new titles before choosing `統合先に変更して参考文献を更新`. Cancel if unsure.

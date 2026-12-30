@@ -4,10 +4,11 @@ import streamlit as st
 
 from research_comparison import render_comparison
 from research_discovery import render_discovery
+from research_draft import render_draft, reset_writer, snapshot
 from research_map import render_map
 from research_notebook import render_notebook
 from research_search import render_saved_search
-from research_project import MAX_BYTES, Project, active_papers, load_project, owner_key, paper_key
+from research_project import Project, active_papers, load_project, owner_key, paper_key
 
 
 SECTIONS = ["論文比較", "研究ノート", "保存検索", "引用マップ", "新着・関連"]
@@ -17,6 +18,7 @@ def current_project(user_id):
     owner = owner_key(user_id)
     project = st.session_state.get("research_project")
     if not project or project.owner != owner:
+        reset_writer()
         project = Project(owner=owner)
         _replace(project)
     return project
@@ -47,7 +49,7 @@ def _file_controls(project, user_id, prefix, papers):
             project.name = name.strip()
         else:
             st.warning("プロジェクト名を入力してください。")
-        st.caption("セッション終了時に作業内容は消えます。続きは保存したJSONから再開できます。")
+        st.caption("端末に保存した下書きは、新規作成やファイルの読み込みでは上書きされません。")
         uploaded = st.file_uploader("研究ファイルを開く", type="json", max_upload_size=5, key=prefix + "file")
         replacement = None
         if uploaded:
@@ -63,6 +65,7 @@ def _file_controls(project, user_id, prefix, papers):
             "作業中の内容を置き換える", key=prefix + "replace_" + (uploaded.file_id if uploaded else "new"),
         )
         if st.button("ファイルを読み込む" if uploaded else "新規作成", disabled=not confirm):
+            reset_writer()
             _replace(replacement or Project(owner=project.owner))
             st.session_state["research_view"] = SECTIONS[0]
             st.rerun()
@@ -83,7 +86,9 @@ def render_research(client, user_id, records, *, open_paper, open_pdf, filters, 
         st.subheader("研究", width="content")
         _file_controls(project, user_id, prefix, papers)
         save = st.empty()
-    st.text(f"{project.name}　・　自動保存なし")
+    with st.container(horizontal=True, vertical_alignment="center", key="draft_bar"):
+        st.text(project.name, width="content")
+        draft = st.empty()
     # Changing the tabs' default would give the widget a new identity on every switch.
     tab_key = prefix + "section"
     if tab_key not in st.session_state:
@@ -109,18 +114,16 @@ def render_research(client, user_id, records, *, open_paper, open_pdf, filters, 
                 render_discovery(
                     client, user_id, project, papers, prefix, review_import=_review_import, refresh=refresh,
                 )
+    with draft.container():
+        render_draft(project, user_id, _replace)
     # A direct download can race the focused field's blur event. Opening this
     # popover triggers a rerun before we snapshot the current inputs.
     with save.popover("研究ファイルを保存", icon=":material/save:", on_change="rerun") as output:
         if output.open:
-            data = project.model_dump_json().encode("utf-8")
-            if len(data) > MAX_BYTES:
-                st.error("研究ファイルの上限は5 MBです。内容を減らしてください。")
-                return
             try:
-                load_project(data, user_id)
-            except ValueError:
-                st.error("保存できない入力値があります。項目の長さや制御文字を確認してください。")
+                data = snapshot(project, user_id).encode("utf-8")
+            except ValueError as error:
+                st.error(str(error))
                 return
             st.text(f"{project.name}\n比較 {len(project.selected)}件 ・ ノート {len(project.notes)}件")
             st.caption("抜粋や考察を含む暗号化されていないファイルです。")

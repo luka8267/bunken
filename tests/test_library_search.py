@@ -180,6 +180,65 @@ class LibrarySearchTests(unittest.TestCase):
         self.assertFalse(cache)
         self.assertEqual(run_search(db, "needle", cache=cache).total, 3)
 
+    def test_image_pages_are_opt_in_bounded_resumable_and_searchable_only_with_ocr(self):
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((30, 30), "Normal text")
+            for _ in range(3):
+                pdf.new_page()
+            db = database({PAPER["pdf_path"]: pdf.tobytes()})
+        cache = search.OrderedDict()
+
+        def run(enabled):
+            return search._search(db, "u1", {"7": PAPER}, "scanned", True, cache, Mock(), ocr=enabled)
+
+        with (patch.object(search, "_OCR_LIMIT", 2), patch.object(search, "_ocr_data", return_value="mock"),
+              patch.object(search, "_ocr_text", return_value="Scanned text") as recognize):
+            self.assertEqual(run(False).total, 0)
+            recognize.assert_not_called()
+            first = run(True)
+            self.assertEqual([h.page for h in first.hits], [2, 3])
+            self.assertEqual((first.ocr_pages, first.remaining), (2, 1))
+            second = run(True)
+            self.assertEqual([h.page for h in second.hits], [2, 3, 4])
+            self.assertEqual((second.ocr_pages, second.remaining), (1, 0))
+            self.assertEqual(run(False).total, 0)
+            self.assertEqual(run(True).cached, 1)
+            self.assertEqual(recognize.call_count, 3)
+            self.assertEqual(db.storage.from_.return_value.download.call_count, 3)
+
+    def test_ocr_failure_does_not_starve_next_document_or_disappear_on_retry(self):
+        other = {**PAPER, "id": 8, "pdf_path": "u1/pdfs/other.pdf"}
+        db = database({p["pdf_path"]: make_pdf() for p in (PAPER, other)})
+        cache = search.OrderedDict()
+        papers = {"7": PAPER, "8": other}
+        with (patch.object(search, "_OCR_LIMIT", 1), patch.object(search, "_ocr_data", return_value="mock"),
+              patch.object(search, "_ocr_text", side_effect=[ValueError(), "needle"]) as recognize):
+            first = search._search(db, "u1", papers, "needle", True, cache, Mock(), ocr=True)
+            self.assertEqual(first.remaining, 1)
+            second = search._search(db, "u1", papers, "needle", True, cache, Mock(), ocr=True)
+            self.assertEqual(second.remaining, 0)
+            self.assertEqual([h.paper_id for h in second.hits], ["8"])
+            self.assertEqual(second.pdf_issues, {"7": ["OCRで読み取れないページあり"]})
+            self.assertEqual(recognize.call_count, 2)
+
+    def test_ocr_unavailable_failed_and_too_large_keep_notes_and_explicit_warnings(self):
+        db = database({PAPER["pdf_path"]: make_pdf()})
+        cache = search.OrderedDict()
+        with patch.object(search, "_ocr_data", return_value=None):
+            r = search._search(db, "u1", {"7": PAPER}, "基本", True, cache, Mock(), ocr=True)
+            self.assertTrue(r.issues["OCRの言語データがありません"])
+            self.assertEqual(r.total, 1)
+        with (patch.object(search, "_ocr_data", return_value="mock"),
+              patch.object(search, "_ocr_text", side_effect=RuntimeError("unavailable"))):
+            r = search._search(db, "u1", {"7": PAPER}, "基本", True, cache, Mock(), ocr=True)
+            self.assertTrue(r.issues["OCRで読み取れないページあり"])
+            self.assertEqual(r.total, 1)
+        page = Mock()
+        page.rect.width, page.rect.height = 100000, 10000
+        with self.assertRaises(ValueError):
+            search._ocr_text(page, "mock")
+        page.get_textpage_ocr.assert_not_called()
+
     def test_password_required_is_reported_without_losing_memos(self):
         db = database({PAPER["pdf_path"]: b"protected"})
         with patch.object(fitz, "open") as reader:

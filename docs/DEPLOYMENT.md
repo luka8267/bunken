@@ -27,6 +27,21 @@ PASSWORD_RESET_REDIRECT_URL = "https://<your-streamlit-app>.streamlit.app"
 Do not set a Supabase service-role key in Streamlit. The app runs as a user
 client and should use the anon/publishable key with RLS.
 
+## Research drafts and OCR
+
+Ship `research_draft.js` beside `research_draft.py`. Drafts are optional,
+account-scoped to the current browser and origin, not stored in Supabase.
+A deployment must keep the same origin to access existing drafts.
+
+Keep [packages.txt](../packages.txt) at the repository root for
+[Streamlit Community Cloud system dependencies](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies).
+It installs Tesseract and English/Japanese language data. For local OCR,
+install the same language packs or set `TESSDATA_PREFIX` to an absolute
+directory containing `eng.traineddata` and `jpn.traineddata` from
+[Tesseract](https://github.com/tesseract-ocr/tessdata_fast). The pinned
+[PyMuPDF OCR implementation](https://pymupdf.readthedocs.io/en/latest/ocr/index.html)
+runs on the app host. Normal text search remains available without OCR data.
+
 ## Supabase
 
 Before deploying, confirm the database migrations on `main` have been applied.

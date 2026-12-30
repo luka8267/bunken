@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import math
@@ -1009,12 +1010,10 @@ def create_user_paper(
 
 
 def fetch_user_documents(supabase, user_id):
-    return (
-        supabase.table("documents")
-        .select("id, word_document_id, title, citation_style, locale, updated_at")
-        .eq("user_id", user_id)
-        .order("updated_at", desc=True)
-        .execute()
+    return _all_references(
+        lambda: supabase.table("documents")
+        .select("id, word_document_id, title, citation_style, locale, updated_at", count="exact")
+        .eq("user_id", user_id).order("updated_at", desc=True)
     )
 
 
@@ -1032,15 +1031,20 @@ def update_user_document_style(supabase, user_id, document_id, citation_style, l
 
 
 def fetch_document_citations(supabase, document_id):
-    return (
-        supabase.table("document_citations")
+    return _all_references(
+        lambda: supabase.table("document_citations")
         .select(
             "id, citation_key, word_control_id, citation_items, rendered_text, "
-            "context_text, sort_order, updated_at"
+            "context_text, sort_order, updated_at", count="exact",
         )
-        .eq("document_id", document_id)
-        .order("sort_order")
-        .execute()
+        .eq("document_id", document_id).order("sort_order")
+    )
+
+
+def document_check_rows(supabase, document_ids):
+    return _related_rows(
+        supabase, "document_citations", "document_id,citation_items,context_text,sort_order",
+        "document_id", document_ids, order_by=("document_id", "sort_order", "id"),
     )
 
 
@@ -1100,6 +1104,26 @@ def filter_document_citations(citations, paper_map, keyword):
     ]
 
 
+def _csv_text(value):
+    value = "" if value is None else str(value)
+    # Preserve signed measurements, but don't let metadata run spreadsheet formulas.
+    if value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not re.fullmatch(
+        r"[+-](?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", value.strip()
+    ):
+        return "'" + value
+    return value
+
+
+def spreadsheet_csv(rows):
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    if rows:
+        writer.writerow(map(_csv_text, rows[0]))
+        for row in rows:
+            writer.writerow(map(_csv_text, row.values()))
+    return output.getvalue().encode("utf-8-sig")
+
+
 def build_document_citation_export_rows(citations, paper_map):
     rows = []
     for citation in citations:
@@ -1107,6 +1131,7 @@ def build_document_citation_export_rows(citations, paper_map):
             "順序": citation.get("sort_order") or "",
             "引用表示": citation.get("rendered_text") or "",
             "引用に使った文": citation.get("context_text") or "",
+            "要確認": " / ".join(citation.get("issues") or []),
             "更新日時": citation.get("updated_at") or "",
         }
         items = [
@@ -1217,7 +1242,22 @@ def replace_paper_id_in_document_citations(supabase, user_id, source_paper_id, t
     return updated_count
 
 
+def _all_references(query):
+    rows = []
+    for result in _reference_responses(query, 500):
+        rows.extend(result.data)
+    result.data = rows
+    result.count = len(rows)
+    return result
+
+
 def _reference_pages(query, size):
+    for result in _reference_responses(query, size):
+        if result.data:
+            yield result.data
+
+
+def _reference_responses(query, size):
     # A server-side row limit may be lower than our requested page size.
     start = 0
     while True:
@@ -1225,8 +1265,7 @@ def _reference_pages(query, size):
         total = result.count
         if not isinstance(result.data, list) or total is None or (not result.data and start < total):
             raise RuntimeError("Word引用をすべて確認できませんでした。")
-        if result.data:
-            yield result.data
+        yield result
         start += len(result.data)
         if start >= total:
             return

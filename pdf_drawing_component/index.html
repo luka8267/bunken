@@ -41,6 +41,11 @@
     .comment-delete { min-height: 26px; padding: 2px 7px; color: #b42318; }
     .comment-merge { min-height: 26px; padding: 2px 7px; color: #0f766e; }
     .hint { margin: 7px 0 0; color: #5b6675; font-size: 12px; }
+    @media (max-width: 590px) {
+      .toolbar button, .toolbar input, #close-comments { min-height: 44px; }
+      .comment-card textarea { font-size: 16px; }
+      .hint { color: #727c89; }
+    }
   </style>
 </head>
 <body>
@@ -443,22 +448,26 @@
         if (loadToken !== backgroundLoadToken) return;
         backgroundImage = nextBackgroundImage;
         redraw();
-        requestAnimationFrame(() => {
-          document.querySelector(".comments").style.maxHeight = `${canvas.getBoundingClientRect().height}px`;
-          setHeight();
-        });
+        scheduleLayout();
       };
       nextBackgroundImage.src = source;
     }
     window.addEventListener("message", event => { if (event.data && event.data.type === "streamlit:render") render(event.data.args || {}); });
     post("streamlit:componentReady", { apiVersion: 1 });
-    new ResizeObserver(() => {
-      const compact = workspace.clientWidth < 590;
-      workspace.classList.toggle("compact", compact);
-      toggleComments.hidden = !compact;
-      document.querySelector(".comments").style.maxHeight = `${canvas.getBoundingClientRect().height}px`;
-      setHeight();
-    }).observe(workspace);
+    // Changing the comments layout resizes the observed workspace itself.
+    let layoutFrame = null;
+    function scheduleLayout() {
+      if (layoutFrame !== null) return;
+      layoutFrame = requestAnimationFrame(() => {
+        layoutFrame = null;
+        const compact = workspace.clientWidth < 590;
+        workspace.classList.toggle("compact", compact);
+        toggleComments.hidden = !compact;
+        document.querySelector(".comments").style.maxHeight = `${canvas.getBoundingClientRect().height}px`;
+        setHeight();
+      });
+    }
+    new ResizeObserver(scheduleLayout).observe(workspace);
     setHeight();
   </script>
 </body>

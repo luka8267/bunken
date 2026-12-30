@@ -1,13 +1,13 @@
 """Saved conditions are replayed against the live library, not a list of past hits."""
 
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from html import escape
 
 from pydantic import ValidationError
 import streamlit as st
 
 from library_collections import scoped_papers
-from library_search import _normalize, _owned_path, _search, _text
+from library_search import _normalize, _owned_path, _search, _text, ocr_option, search_progress_summary, session_pdf_cache
 from paper_utils import normalize_publication_pages
 from research_project import SearchRule
 
@@ -35,14 +35,11 @@ def search_scope(rule, papers, tags, tree, memberships):
 def _render_grouped(results, rows, user_id, prefix, open_pdf, open_paper):
     groups = defaultdict(lambda: defaultdict(list))
     if results:
+        search_progress_summary(results, rows)
         for hit in results.hits:
             groups[hit.paper_id][hit.page].append(hit)
         if results.issues:
             st.warning(" / ".join(f"{label}: {count}件" for label, count in results.issues.items()))
-        if results.pdf_issues:
-            with st.expander("全文を確認できなかった文献"):
-                for pid, problems in results.pdf_issues.items():
-                    st.text(f"{_text(rows[pid].get('title'))} ・ {' / '.join(problems)}")
         if results.total > len(results.hits):
             st.caption(f"一致{results.total}箇所のうち先頭{len(results.hits)}箇所を表示")
     ids = [pid for pid in rows if not results or pid in groups]
@@ -112,6 +109,7 @@ def render_saved_search(client, user_id, project, papers, prefix, *, filters, re
     upper = right.number_input("出版年（終了）", 1, 9999, value=rule.year_to if rule else None,
                                key=key + "year_to", placeholder="指定なし")
     pdf = st.checkbox("添付PDFの本文・ファイル内注釈を含める", rule.include_pdf if rule else True, key=key + "pdf")
+    ocr = ocr_option(key + "ocr")
     with st.container(horizontal=True, vertical_alignment="center"):
         run = st.button("検索を実行", type="primary", icon=":material/search:", on_click=refresh)
         with st.popover("条件を保存", icon=":material/bookmark_add:"):
@@ -150,14 +148,14 @@ def render_saved_search(client, user_id, project, papers, prefix, *, filters, re
         st.info("この条件に該当する文献はありません。")
         return
     scope = (prefix, chosen, current, [(pid, row.get("updated_at"), row.get("pdf_path"), row.get("notes"))
-                                      for pid, row in rows.items()])
+                                      for pid, row in rows.items()], ocr)
     if run:
         results = None
         if current.phrase:
             progress = st.progress(0, text="書誌情報・注釈を検索中")
             try:
                 results = _search(client, user_id, rows, _normalize(current.phrase), pdf,
-                                  OrderedDict(), progress.progress, bibliography=True)
+                                  session_pdf_cache(user_id), progress.progress, bibliography=True, ocr=ocr)
             finally:
                 progress.empty()
         st.session_state["research_search_results"] = (scope, results)

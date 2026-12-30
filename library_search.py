@@ -1,8 +1,9 @@
 """Session-local full-text search over the current library selection."""
 
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass, field
 from html import escape
+from pathlib import Path
 import re
 import sys
 import unicodedata
@@ -28,6 +29,8 @@ _STATE = "_library_search"
 _MAX_PDF_BYTES = 50 * 1024 * 1024
 _CACHE_BYTES = 16 * 1024 * 1024
 _MAX_EXCERPTS = 1000
+_OCR_LIMIT = 12
+_OCR_DPI = 160
 _PER_PAGE = 10
 _ANNOTATION_PAGE = 250
 _CJK = r"一-鿿ぁ-ヿ々ー"
@@ -75,6 +78,9 @@ class _Results:
     total: int = 0
     issues: Counter = field(default_factory=Counter)
     pdf_issues: dict[str, list[str]] = field(default_factory=dict)
+    cached: int = 0
+    ocr_pages: int = 0
+    remaining: int = 0
 
     def check(self, paper_id, source, text, page=None):
         if len(self.hits) >= _MAX_EXCERPTS:
@@ -247,10 +253,14 @@ class _PdfText:
     parts: list[tuple[str, str, int]] = field(default_factory=list)
     size: int = 512
     has_text: bool = False
+    pending: deque[int] = field(default_factory=deque)
+    has_ocr: bool = False
+    ocr_failed: int = 0
 
     def add(self, source, text, number):
         # Bound retained text, never the number of pages searched.
         self.has_text |= source == "PDF本文"
+        self.has_ocr |= source == "画像の文字認識"
         self.size += sys.getsizeof(text) + 128
         if self.size <= _CACHE_BYTES:
             self.parts.append((source, text, number))
@@ -258,6 +268,7 @@ class _PdfText:
             self.parts.clear()
 
     def store(self, cache, key):
+        cache.pop(key, None)
         if self.size > _CACHE_BYTES:
             return
         used = sum(pdf.size for pdf in cache.values())
@@ -282,13 +293,54 @@ def _scan_pdf(data, paper_id, results, progress):
                 elif text:
                     results.check(paper_id, source, text, number)
                     pdf.add(source, text, number)
+                elif source == "PDF本文":
+                    pdf.pending.append(number)
+                    pdf.size += 40
     if failed:
         results.issues["読取失敗ページあり"] += 1
         return None
     return pdf
 
 
-def _search_pdf(supabase, user_id, paper_id, record, cache, results, progress):
+def _ocr_text(page, tessdata):
+    # Bound the raster before PyMuPDF renders the full page.
+    w, h = page.rect.width * _OCR_DPI / 72, page.rect.height * _OCR_DPI / 72
+    if w * h > 6_000_000 or max(w, h) > 6000:
+        raise ValueError("OCR page too large")
+    text_page = page.get_textpage_ocr(language="eng+jpn", dpi=_OCR_DPI, full=True, tessdata=tessdata)
+    return _normalize(page.get_text("text", textpage=text_page))
+
+
+def _ocr_data():
+    try:
+        path = fitz.get_tessdata()
+        if all((Path(path) / f"{lang}.traineddata").is_file() for lang in ("eng", "jpn")):
+            return path
+    except (AttributeError, OSError, RuntimeError, TypeError):
+        pass
+    return None
+
+
+def _read_images(data, pdf, paper_id, results, progress, tessdata):
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        while pdf.pending and results.ocr_pages < _OCR_LIMIT:
+            number = pdf.pending[0]
+            results.ocr_pages += 1
+            progress(number, doc.page_count)
+            try:
+                text = _ocr_text(doc.load_page(number - 1), tessdata)
+            except Exception:
+                # Don't let damaged pages exhaust each subsequent batch.
+                pdf.ocr_failed += 1
+            else:
+                if text:
+                    results.check(paper_id, "画像の文字認識", text, number)
+                    pdf.add("画像の文字認識", text, number)
+            pdf.pending.popleft()
+    results.remaining += len(pdf.pending)
+
+
+def _search_pdf(supabase, user_id, paper_id, record, cache, results, progress, *, ocr=False, tessdata=None):
     path = _text(record.get("pdf_path"))
     if not has_attachment_path(path):
         results.issues["PDFなし"] += 1
@@ -298,11 +350,15 @@ def _search_pdf(supabase, user_id, paper_id, record, cache, results, progress):
         return
 
     key = (user_id, paper_id, path, _text(record.get("updated_at")))
-    if key in cache:
+    data = None
+    changed = key not in cache
+    if not changed:
         cache.move_to_end(key)
         pdf = cache[key]
+        results.cached += 1
         for source, text, page in pdf.parts:
-            results.check(paper_id, source, text, page)
+            if ocr or source != "画像の文字認識":
+                results.check(paper_id, source, text, page)
     else:
         try:
             data = _download_pdf(supabase, path, results.issues)
@@ -314,12 +370,28 @@ def _search_pdf(supabase, user_id, paper_id, record, cache, results, progress):
             return
         if pdf is None:
             return
+    if ocr and pdf.pending:
+        if not tessdata:
+            results.issues["OCRの言語データがありません"] += 1
+        elif results.ocr_pages >= _OCR_LIMIT:
+            results.remaining += len(pdf.pending)
+        else:
+            try:
+                data = data or _download_pdf(supabase, path, results.issues)
+                if data:
+                    changed = True
+                    _read_images(data, pdf, paper_id, results, progress, tessdata)
+            except Exception:
+                results.issues["画像PDFの読取失敗"] += 1
+    if changed:
         pdf.store(cache, key)
-    if not pdf.has_text:
+    if ocr and pdf.ocr_failed:
+        results.issues["OCRで読み取れないページあり"] += 1
+    elif not pdf.has_text and not (ocr and (pdf.has_ocr or pdf.pending)):
         results.issues["本文テキストなし（画像PDF等）"] += 1
 
 
-def _search(supabase, user_id, papers, query, include_pdf, cache, progress, *, bibliography=False):
+def _search(supabase, user_id, papers, query, include_pdf, cache, progress, *, bibliography=False, ocr=False):
     results = _Results(re.compile(re.escape(query), re.IGNORECASE))
     for paper_id, paper in papers.items():
         if bibliography:
@@ -328,6 +400,7 @@ def _search(supabase, user_id, papers, query, include_pdf, cache, progress, *, b
         _search_notes(results, paper_id, _text(paper.get("notes")))
     _search_annotations(supabase, user_id, list(papers), results)
     if include_pdf:
+        tessdata = _ocr_data() if ocr else None
         total = len(papers)
         for index, (paper_id, paper) in enumerate(papers.items()):
             def show_progress(page=0, count=0, index=index):
@@ -338,23 +411,50 @@ def _search(supabase, user_id, papers, query, include_pdf, cache, progress, *, b
 
             show_progress()
             before = results.issues.copy()
-            _search_pdf(supabase, user_id, paper_id, paper, cache, results, show_progress)
+            _search_pdf(supabase, user_id, paper_id, paper, cache, results, show_progress, ocr=ocr, tessdata=tessdata)
             if failed := list((results.issues - before).keys() - {"PDFなし"}):
                 results.pdf_issues[paper_id] = failed
     progress(1.0, text="検索完了")
     return results
 
 
-def clear_library_search():
-    """Drop the current session's search results and extracted pages on logout or edits."""
+def session_pdf_cache(user_id):
+    state = st.session_state.get(_STATE)
+    if state and state["user_id"] != user_id:
+        clear_library_search()
+    return st.session_state.setdefault(_STATE, {"user_id": user_id, "cache": OrderedDict()})["cache"]
+
+
+def clear_library_search(*, keep_pages=False):
+    """Ordinary edits invalidate hits. Only version-matched pages can be reused."""
     state = st.session_state.pop(_STATE, None)
     st.session_state.pop("research_search_results", None)
     if state:
-        for name in ("query", "include_pdf", "page"):
+        if keep_pages:
+            st.session_state[_STATE] = {"user_id": state["user_id"], "cache": state["cache"]}
+        for name in ("query", "include_pdf", "ocr", "page"):
             st.session_state.pop(f"library_search_{state['user_id']}_{name}", None)
 
 
+def ocr_option(key, *, value=False):
+    return st.checkbox("画像ページも文字認識（OCR・日英）", key=key, value=value,
+                       help=f"PDF検索時、本文を抽出できないページを対象にします。1回につき{_OCR_LIMIT}ページまで。")
+
+
+def search_progress_summary(results, papers):
+    if results.cached or results.ocr_pages:
+        st.caption(f"本文を再利用したPDF {results.cached}件　・　OCR実行 {results.ocr_pages}ページ")
+    if results.remaining:
+        st.warning(f"OCR未処理：{results.remaining}ページ。同じ条件で再検索してください。"
+                   "件数が減らなければ対象を絞り込んでください。")
+    if results.pdf_issues:
+        with st.expander("全文を確認できなかった文献"):
+            for pid, problems in results.pdf_issues.items():
+                st.text(f"{_text(papers[pid].get('title'))} ・ {' / '.join(problems)}")
+
+
 def _render_results(results, papers, user_id, key, open_paper, open_pdf):
+    search_progress_summary(results, papers)
     if results.issues:
         st.caption(" / ".join(f"{label}: {count}件" for label, count in results.issues.items()))
     if not results.total:
@@ -397,16 +497,15 @@ def _render_results(results, papers, user_id, key, open_paper, open_pdf):
 def render_library_search(supabase, user_id, records, *, open_paper, open_pdf):
     """Render inside the parent's expander, after applying all list filters."""
     user_id = _text(user_id)
-    state = st.session_state.get(_STATE)
-    if state and state["user_id"] != user_id:
-        clear_library_search()
     if not user_id:
+        clear_library_search()
         return
+    session_pdf_cache(user_id)
     papers = {
         _text(row["id"]): row for row in records or []
         if _text(row.get("user_id")) == user_id and _text(row.get("id"))
     }
-    state = st.session_state.setdefault(_STATE, {"user_id": user_id, "cache": OrderedDict()})
+    state = st.session_state[_STATE]
     if not papers:
         state.pop("results", None)
         state.pop("scope", None)
@@ -428,6 +527,7 @@ def render_library_search(supabase, user_id, records, *, open_paper, open_pdf):
             "添付PDFの本文・ファイル内注釈を含める", value=state.get("include_pdf", True),
             key=key + "_include_pdf",
         )
+        ocr = ocr_option(key + "_ocr", value=state.get("ocr", False))
 
     if not submitted and "results" not in state:
         return
@@ -447,11 +547,11 @@ def render_library_search(supabase, user_id, records, *, open_paper, open_pdf):
         progress = st.progress(0, text="メモ・PDF注釈を検索中")
         try:
             results = _search(
-                supabase, user_id, papers, query, include_pdf, state["cache"], progress.progress
+                supabase, user_id, papers, query, include_pdf, state["cache"], progress.progress, ocr=ocr
             )
         finally:
             progress.empty()
-        state.update(scope=scope, results=results, query=query, include_pdf=include_pdf)
+        state.update(scope=scope, results=results, query=query, include_pdf=include_pdf, ocr=ocr)
 
     if "results" in state:
         _render_results(state["results"], papers, user_id, key, open_paper, open_pdf)

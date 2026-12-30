@@ -105,8 +105,9 @@ previously saved summaries, editable and searchable.
 | 6-4 | A citation map of confirmed reference links, with a list alternative. Match normalized DOIs, keep ambiguous references unresolved and separate Word usage from paper-to-paper citations. | Display a shared reference and its direction, deduplicate links and show which references are absent from the library. |
 | 6-5 | Optional discovery and new-paper feeds by author, keyword or shared references. Show the matching rule and review each import. | With external lookups off, send nothing. With opt-in, show only new matches and never auto-import, attach files or notify without consent. |
 
-Implemented in the `研究` workspace. Projects live in session memory and
-versioned JSON downloads, not Supabase. Research links use the original
+Implemented in the `研究` workspace. Projects live in session memory,
+versioned JSON downloads and optional browser drafts, not Supabase.
+Research links use the original
 item key (legacy paper key where necessary), not a guessed replacement
 on merge. Missing sources are flagged; restored keys reconnect. Discovery
 is opt-in and runs on demand, not on a scheduler. See the
@@ -126,6 +127,19 @@ and recoverable Trash. It does not require a new table or migration.
 
 These checks run in the application before saving; they do not introduce a
 database uniqueness constraint for simultaneous writes from other clients.
+
+### Phase 8: protect research work and improve search and sync reliability
+
+| Area | Delivered behavior |
+| --- | --- |
+| Draft recovery | Opt-in local draft per browser and account. Validate before restoring, guard against competing tabs, retain portable JSON. |
+| Word sync | Check received records per document, filter missing text, unknown references and order problems. Do not infer unsent changes from timestamps. |
+| Imports | Share DOI results across previews, retry failed lookups, preserve edits, recheck active and trashed papers at submission. |
+| Full-text search | Reuse a bounded session cache across library and research. Optional local Japanese/English OCR in small batches. |
+| Mobile | Keep phone navigation and sidebar in sync, compact the list and show document checks without horizontal scrolling. |
+
+No schema changes or backfill. Follow the [release checklist](RELEASE_CHECKLIST.md)
+and [deployment notes](DEPLOYMENT.md) for browser storage and OCR.
 
 ## Smoke test checklist
 

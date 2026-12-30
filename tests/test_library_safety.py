@@ -107,6 +107,30 @@ class LibrarySafetyTests(unittest.TestCase):
         self.assertEqual(len(app.get("download_button")), 1)
         self.assertFalse(any(c[1] in {"insert", "upsert", "update", "delete"} for c in db.calls))
 
+    def test_word_checks_filter_missing_citations_and_allow_same_named_documents(self):
+        app, db = self.run_library("文書引用")
+        user_id = app.session_state["user_id"]
+        db.tables["documents"] = [dict(id=i, user_id=user_id, title="Example", updated_at="2026-01-01")
+                                  for i in ("a", "b")]
+        db.tables["document_citations"] = [
+            dict(id="c1", document_id="a", sort_order=1, context_text="Passage", rendered_text="1)",
+                 citation_items=[{"paperId": db.tables["paper_items_view"][0]["item_id"]}]),
+            dict(id="c2", document_id="a", sort_order=2, context_text="", rendered_text="2)",
+                 citation_items=[{"paperId": "missing"}]),
+        ]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Study 1" in w.value for w in app.text))
+        self.assertEqual(len(app.selectbox(key="word_selected_document").options), 2)
+        app.selectbox(key="word_issues_a").select("引用先不明").run()
+        self.assertFalse(app.exception)
+        self.assertFalse(any("Study 1" in w.value for w in app.text))
+        self.assertTrue(any("引用先不明" in w.value for w in app.caption))
+        app.selectbox(key="word_selected_document").select("b").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("同期済みの引用がありません" in w.value for w in app.markdown))
+        self.assertFalse(any(c[1] in {"insert", "upsert", "update", "delete"} for c in db.calls))
+
     def test_word_setup_preserves_add_draft_and_needs_no_network_download(self):
         app, _ = self.run_library("追加")
         app.text_input(key="add_paper_0_title").input("Unfinished draft")
@@ -395,6 +419,109 @@ class LibrarySafetyTests(unittest.TestCase):
         create.assert_called_once()
         self.assertEqual(create.call_args.args[6], "10.1234/new+")
         self.assertEqual({c.args[0] for c in get.call_args_list}, {"https://api.crossref.org/works/10.1234/new+"})
+
+    def test_import_only_retries_failed_dois_across_tabs_and_keeps_drafts(self):
+        app, db = self.run_library("インポート")
+        values = "10.1234/new+\nhttps://doi.org/10.1234/New%2B\n10.1234/busy"
+        good = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"message": {"title": ["New"]}})
+        with (patch("requests.get") as get,
+              patch("library_import.extract_doi_from_pdf_bytes", return_value="10.1234/BUSY") as extract,
+              patch("library_import.extract_title_from_pdf_bytes", return_value="Local title")):
+            # Use an invalid JSON body, independently of the transport.
+            get.side_effect = [good, SimpleNamespace(raise_for_status=lambda: None, json=Mock(side_effect=ValueError)), good]
+            app.text_area(key="import_doi_text").input(values).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(get.call_count, 2)
+            self.assertTrue(any("重複入力 1件" in w.value for w in app.caption))
+            app.text_input(key="import_doi_tags").input("important")
+            app.file_uploader(key="import_pdf_files").set_value([("a.pdf", b"%PDF-test", "application/pdf")]).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(get.call_count, 2)
+            app.button(key="import_doi_retry").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(get.call_count, 3)
+            self.assertEqual(get.call_args_list[1].args, get.call_args_list[2].args)
+            self.assertFalse(any(b.label == "失敗したDOIだけ再取得" for b in app.button))
+            self.assertEqual(app.text_input(key="import_doi_tags").value, "important")
+            self.assertEqual(app.text_area(key="import_doi_text").value, values)
+            extract.assert_called_once_with(b"%PDF-test")
+            self.assertFalse(any(c[1] in {"insert", "upsert", "update", "delete"} for c in db.calls))
+
+    def test_import_preserves_crossref_author_groups_and_article_numbers(self):
+        app, _ = self.run_library("インポート")
+        message = {
+            "title": ["<i>Polymer</i> study"], "DOI": "10.1234/NEW+",
+            "author": [{"given": "Kevin E.", "family": "Riley"},
+                       {"given": "Leonardo", "family": "Lo Presti"}],
+            "container-title": ["Sample Journal"], "published-print": {"date-parts": [[2025]]},
+            "article-number": "014505", "page": "nan",
+        }
+        with (patch("requests.get") as get, patch("paper_utils.create_user_paper",
+                                                   return_value={"id": "new", "item_id": "new"}) as create):
+            get.return_value.json.return_value = {"message": message}
+            app.text_area(key="import_doi_text").input("10.1234/new+").run()
+            app.button(key="import_doi_apply").click().run()
+        self.assertFalse(app.exception)
+        get.assert_called_once()
+        create.assert_called_once()
+        self.assertEqual(create.call_args.args[2:7], (
+            "Polymer study", ["Riley, Kevin E.", "Lo Presti, Leonardo"], "Sample Journal", 2025, "10.1234/new+",
+        ))
+        self.assertEqual(create.call_args.args[15], "014505")
+
+    def test_import_retry_does_not_apply_original_metadata_to_edited_doi(self):
+        from library_import import keep_preview_edits
+
+        state = {"editors": {}}
+        rows = [{"doi": "10.1234/old"}]
+        row = {field: "" for field in ("タイトル", "著者", "雑誌", "年", "URL", "巻", "号", "ページ", "出版社",
+                                       "判定", "既存ID")}
+        row.update(DOI=rows[0]["doi"], 重複時の処理="追加", 取得状況="タイムアウト")
+        keep_preview_edits(state, "doi", rows, [row], "editor")
+        edited = {"DOI": "10.1234/new", "タイトル": "Manual"}
+        with patch("library_import.st.session_state", {"editor": {"edited_rows": {0: edited}}}):
+            received = {**row, "タイトル": "Old", "著者": "Not mine", "年": 2025, "取得状況": "OK"}
+            saved = keep_preview_edits(state, "doi", rows, [received], "editor")[0]
+            self.assertEqual((saved["DOI"], saved["タイトル"]), ("10.1234/new", "Manual"))
+            self.assertEqual((saved["著者"], saved["年"]), ("", ""))
+            self.assertIn("DOI変更済み", saved["取得状況"])
+
+    def test_import_rechecks_before_writing_when_a_duplicate_arrives_during_preview(self):
+        app, db = self.run_library("インポート")
+        app.text_area(key="import_ris_text").input("TY  - JOUR\nTI  - New\nDO  - 10.1234/new\nER  -").run()
+        self.assertFalse(app.exception)
+        db.tables["paper_items_view"].append({**db.tables["paper_items_view"][0], "id": "another", "doi": "10.1234/NEW"})
+        with patch("paper_utils.create_user_paper") as create:
+            app.button(key="import_ris_apply").click().run()
+        create.assert_not_called()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("スキップ 1件" in m.value for m in app.success))
+        self.assertIn("10.1234/new", app.text_area(key="import_ris_text").value)
+
+    def test_reauthentication_does_not_share_research_or_imports_between_accounts(self):
+        app, _ = self.run_library("研究")
+        app.session_state["research_import"] = [{"title": "private"}]
+        app.session_state["_import_lookup"] = {"owner": app.session_state["user_id"]}
+        self.assertIn("research_project", app.session_state)
+        app.session_state["user_id"] = "other"
+        app.session_state["email"] = "other@example.invalid"
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["user_id"], "other")
+        self.assertEqual(app.session_state["email"], "other@example.invalid")
+        self.assertEqual(app.session_state["active_menu"], "追加")
+        for key in ("research_project", "research_import", "_import_lookup", "_draft_writer"):
+            self.assertNotIn(key, app.session_state)
+
+    def test_sidebar_and_mobile_navigation_share_the_current_view(self):
+        app, _ = self.run_library("一覧")
+        for key, view in (("mobile_view", "研究"), ("sidebar_view", "追加"),
+                          ("sidebar_view", "文書引用"), ("mobile_view", "一覧")):
+            app.selectbox(key=key).select(view).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["active_menu"], view)
+            self.assertEqual(app.selectbox(key="mobile_view").value, view)
+            self.assertEqual(app.selectbox(key="sidebar_view").value, view)
 
     def test_import_clears_only_the_processed_input_and_preserves_other_tabs(self):
         app, _ = self.run_library("インポート")

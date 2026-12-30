@@ -14,6 +14,7 @@ from library_search import _search
 from research_comparison import comparison_csv, comparison_rows
 from research_crossref import reference_candidates
 from research_discovery import Feed, lookup, new_candidates
+from research_draft import render_draft, reset_writer, save_on_exit, snapshot, validated_draft
 from research_map import graph_dot, resolve_references, shared_dois
 from research_notebook import collect_notes, notebook_docx
 from research_project import (
@@ -43,6 +44,41 @@ class ResearchProjectTests(unittest.TestCase):
         self.project.measurements["item:i1"] = Measurement(
             values={"測定値": "-1.4e-10", "単位": "kJ/mol", "温度 (K)": "298"}, page=2,
         )
+
+    def test_local_draft_is_validated_before_replacing_the_session_project(self):
+        payload = {"body": snapshot(self.project, "u1"), "revision": "rev"}
+        self.assertEqual(validated_draft(payload, "u1"), (self.project, "rev"))
+        self.assertNotIn("u1/secret.pdf", payload["body"])
+        with self.assertRaises(ValueError):
+            validated_draft(payload, "u2")
+        for bad in [None, [], {}, {"body": "not JSON"}, {**payload, "revision": 42},
+                    {**payload, "body": "x" * (MAX_BYTES + 1)}, {**payload, "body": "{}"}]:
+            with self.assertRaises(ValueError):
+                validated_draft(bad, "u1")
+
+    def test_draft_syncs_a_last_committed_change_once_on_navigation(self):
+        state = {"research_project": self.project}
+        with (patch("research_draft.st.session_state", state), patch("research_draft.st.container"),
+              patch("research_draft._component") as component):
+            writer = component.return_value
+            writer.return_value.restore = None
+            save_on_exit("u1")
+            writer.assert_not_called()
+            render_draft(self.project, "u1", Mock())
+            first = writer.call_args.kwargs["data"]
+            self.project.measurements["item:i1"].values["測定値"] = "last"
+            save_on_exit("u1")
+            last = writer.call_args.kwargs["data"]
+            self.assertTrue(last["silent"])
+            self.assertEqual(last["writer"], first["writer"])
+            self.assertGreater(last["sequence"], first["sequence"])
+            self.assertEqual(load_project(last["body"].encode(), "u1"), self.project)
+            save_on_exit("u1")
+            self.assertEqual(writer.call_count, 2)
+            render_draft(self.project, "u1", Mock())
+            reset_writer()
+            save_on_exit("u1")
+            self.assertEqual(writer.call_count, 3)
 
     def test_comparison_custom_columns_blank_cells_and_excel(self):
         self.assertEqual(list(self.papers), ["item:i1", "item:i2", "paper:3"])

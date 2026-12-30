@@ -38,6 +38,7 @@ except ImportError:
     ImageDraw = None
 
 from auth_utils import (  # noqa: E402
+    AUTH_SESSION_KEYS,
     MIN_PASSWORD_LENGTH,
     build_supabase_client,
     get_current_user_id,
@@ -59,6 +60,7 @@ if any(not hasattr(paper_utils_module, name) for name in (
     "normalize_paper_metadata_edit", "normalize_publication_pages", "attach_author_lists",
     "CitedPaperError", "update_reading_status", "fetch_trashed_papers", "fill_publication_gaps",
     "author_rows_for_input", "drawing_comments", "find_registration_matches", "PartialPaperCreation",
+    "document_check_rows", "spreadsheet_csv",
 )):
     import importlib
 
@@ -66,6 +68,9 @@ if any(not hasattr(paper_utils_module, name) for name in (
 
 from bibliography_ui import render_bibliography_review  # noqa: E402
 from library_add_ui import render_add_paper  # noqa: E402
+from library_import import (  # noqa: E402
+    clear_import_preview, doi_rows, import_state, keep_preview_edits, lookup_doi, lookup_rows, pdf_rows,
+)
 from library_collections import CollectionTree, load_memberships, scoped_papers, visible_counts  # noqa: E402
 from library_protection import LibraryConflict, read_item  # noqa: E402
 from library_protection_ui import render_history, render_trash  # noqa: E402
@@ -73,9 +78,11 @@ from library_quality import (  # noqa: E402
     apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
 )
 from library_search import clear_library_search, render_library_search  # noqa: E402
+from research_draft import save_on_exit  # noqa: E402
 from research_project import MAX_PAPERS  # noqa: E402
 from research_ui import compare_selection, render_research  # noqa: E402
 from word_addin_ui import show_word_setup  # noqa: E402
+from word_sync import check_and_filter, choose_document, citation_order, paper_index  # noqa: E402
 
 from paper_utils import (  # noqa: E402
     READING_STATUSES,
@@ -90,14 +97,11 @@ from paper_utils import (  # noqa: E402
     delete_pdf_annotation,
     delete_pdf_from_storage,
     delete_user_document,
-    extract_doi_from_pdf_bytes,
-    extract_title_from_pdf_bytes,
     fetch_pdf_annotations,
     fetch_document_citations,
     fetch_paper_collection_ids,
     describe_duplicate_group,
     fetch_user_papers,
-    fetch_user_papers_by_ids,
     fetch_user_collections,
     fetch_user_documents,
     fetch_duplicate_merge_backups,
@@ -483,6 +487,15 @@ def apply_app_shell_styles():
             margin: 0.2rem 0 0.65rem 0;
             line-height: 1.5;
         }
+        .stApp .st-key-draft_flush, .stApp .st-key-mobile_switch {
+            display: none;
+        }
+        .st-key-draft_bar, .st-key-library_heading, .st-key-pane_heading {
+            row-gap: 0.25rem;
+        }
+        .st-key-draft_bar [data-testid="stText"] {
+            overflow-wrap: anywhere;
+        }
         @media (max-width: 900px) {
             .stMain .block-container {
                 padding-left: 0.75rem;
@@ -497,8 +510,52 @@ def apply_app_shell_styles():
             [data-testid="stColumn"]:has(.st-key-list_pane_all_library) {
                 display: none;
             }
-            .st-key-pane_records {
-                max-height: 45vh;
+            .stApp .st-key-pane_records {
+                max-height: 42svh;
+            }
+            .stApp .st-key-mobile_switch {
+                display: flex;
+                flex-wrap: nowrap;
+                align-items: center;
+                gap: 0.6rem;
+            }
+            .stApp:has([data-testid="stSidebar"][aria-expanded="true"]) .st-key-mobile_switch {
+                display: none;
+            }
+            .st-key-mobile_switch .bunken-panel-title {
+                font-size: 1.15rem;
+                color: var(--bunken-accent);
+            }
+            .st-key-library_heading [data-testid="stCaptionContainer"] p,
+            .st-key-pane_heading [data-testid="stCaptionContainer"] p {
+                color: var(--bunken-muted);
+            }
+            .st-key-library_heading > :has([data-testid="stCaptionContainer"]) {
+                order: 3;
+                flex-basis: 100%;
+            }
+            .st-key-library_heading .st-key-refresh_list {
+                margin-inline-start: auto;
+            }
+            .st-key-library_toolbar, .st-key-library_filters, .st-key-research_actions,
+            .st-key-word_citation_header, .st-key-pane_heading, .st-key-pane_navigation {
+                gap: 0.4rem;
+            }
+            .stApp [data-testid="stButton"] > button,
+            .stApp [data-testid="stPopoverButton"],
+            .stApp [data-testid="stDownloadButton"] > button,
+            .stApp [class*="st-key-list_pane_bulk_select_"] [data-testid="stButton"] > button,
+            .stApp [data-baseweb="tab"], .stApp summary {
+                min-height: 2.75rem;
+            }
+            .stApp :is(input, textarea, [data-baseweb="select"] input) {
+                font-size: 1rem;
+            }
+            .stApp .st-key-draft_bar {
+                align-items: flex-start;
+            }
+            .stApp .st-key-list_pane_section [data-baseweb="tab"] {
+                flex: 1 0 auto;
             }
             .st-key-list_pane_section [data-baseweb="tab-list"] {
                 gap: 0;
@@ -519,6 +576,41 @@ def apply_app_shell_styles():
             }
             .research-source > div {
                 white-space: normal;
+            }
+        }
+        @media (max-width: 640px) {
+            .stMain .block-container {
+                padding-top: 4.1rem;
+                padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+            }
+            .stMain .block-container > [data-testid="stVerticalBlock"] {
+                gap: 0.7rem;
+            }
+            .stApp .st-key-draft_bar {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr);
+                gap: 0.25rem;
+            }
+            .stApp .st-key-list_no_missing_doi {
+                display: none;
+            }
+            .stApp .st-key-library_toolbar button[aria-pressed] {
+                min-height: 2.75rem;
+            }
+            .st-key-library_toolbar button p {
+                font-size: 0.85rem;
+            }
+            .st-key-library_toolbar [data-testid="stPopoverButton"] {
+                padding-inline: 0.45rem;
+            }
+            .st-key-library_toolbar [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
+                font-size: 1.1rem;
+            }
+            .stApp .st-key-pane_heading {
+                justify-content: space-between;
+            }
+            .st-key-list_pane_section [data-baseweb="tab-list"] {
+                overflow-x: auto;
             }
         }
         </style>
@@ -972,8 +1064,8 @@ def get_citation_usage_map_for_refs_cached(user_id, reference_ids):
     )
 
 
-def clear_library_caches():
-    clear_library_search()
+def clear_library_caches(*, keep_pages=False):
+    clear_library_search(keep_pages=keep_pages)
     for key in ("missing_doi_candidates", "doi_metadata_candidates"):
         st.session_state.pop(key, None)
     fetch_list_records_cached.clear()
@@ -1043,6 +1135,10 @@ def set_list_filters(collection_label=None, tag_label=None, smart_filter=None):
         st.session_state["list_tag_filter"] = tag_label
     if smart_filter is not None:
         st.session_state["list_smart_filter"] = smart_filter
+
+
+def change_view(key):
+    st.session_state["active_menu"] = st.session_state[key]
 
 
 def open_list_paper(record_id):
@@ -2479,20 +2575,10 @@ def crossref_message_to_metadata(data):
 
 
 def fetch_doi(doi):
-    normalized_doi = normalize_doi(doi)
-    if not normalized_doi:
-        return None
-
     try:
-        response = requests.get(
-            f"https://api.crossref.org/works/{normalized_doi}",
-            timeout=15,
-        )
-        response.raise_for_status()
-    except requests.RequestException:
+        return lookup_doi(doi, crossref_message_to_metadata)
+    except ValueError:
         return None
-
-    return crossref_message_to_metadata(response.json().get("message", {}))
 
 
 def fetch_crossref_candidate_by_title(title, year=None):
@@ -2823,7 +2909,10 @@ def import_widget_key(name):
 
 def render_import_candidates(candidates, existing_records, key_prefix, pdf_files=None, *, source_key=None):
     normalized_candidates = [normalize_import_candidate(candidate) for candidate in candidates]
+    lookup_state = import_state(get_current_user_id()) if key_prefix in ("import_doi", "import_pdf") else None
     if not normalized_candidates:
+        if lookup_state:
+            lookup_state["editors"].pop(key_prefix, None)
         st.write("インポート候補はありません。")
         return
 
@@ -2855,6 +2944,9 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 "重複時の処理": "スキップ" if duplicate else "追加",
             }
         )
+    editor_key = import_widget_key(f"{key_prefix}_editor")
+    if lookup_state:
+        preview_rows = keep_preview_edits(lookup_state, key_prefix, candidates, preview_rows, editor_key)
     edited_rows = st.data_editor(
         pd.DataFrame(preview_rows),
         hide_index=True,
@@ -2866,7 +2958,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 options=["スキップ", "既存を更新", "別文献として追加", "追加"],
             )
         },
-        key=import_widget_key(f"{key_prefix}_editor"),
+        key=editor_key,
     )
     duplicate_count = sum(1 for duplicate in duplicate_details if duplicate)
     if duplicate_count:
@@ -2901,12 +2993,13 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
     if st.button("選択内容でインポート", key=import_widget_key(f"{key_prefix}_apply")):
         user_id = get_current_user_id()
         try:
+            current_records = fetch_user_papers(supabase, user_id).data or []
             trashed = paper_utils_module.fetch_trashed_papers(
                 supabase, user_id, columns="id,title,doi,year",
             )
         except Exception:
-            logger.exception("Failed to check trashed papers before import")
-            st.error("ゴミ箱との重複を確認できません。再読み込みしてからお試しください。")
+            logger.warning("Failed to recheck library and trash before import")
+            st.error("ライブラリ・ゴミ箱との重複を確認できません。再読み込みしてからお試しください。")
             return
         trash_matches = 0
         partial_rows = []
@@ -2916,7 +3009,8 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         failed_count = 0
         existing_by_id = {str(record.get("id")): record for record in existing_records}
         edited_records = edited_rows.to_dict(orient="records")
-        seen_records = list(existing_records)
+        current_by_id = {str(row.get("id")): row for row in current_records}
+        seen_records = list(current_records)
         for index, row in enumerate(edited_records):
             action = row.get("重複時の処理") or "追加"
             duplicate = duplicate_details[index]
@@ -2951,13 +3045,16 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
                 trash_matches += 1
                 continue
             if action == "既存を更新":
-                existing = existing_by_id.get(duplicate.get("existing_id"))
-                if not duplicate.get("existing_id") or not existing or current_match.get("existing_id") != duplicate["existing_id"]:
+                target_id = duplicate.get("existing_id")
+                existing = current_by_id.get(target_id)
+                if (not target_id or not existing or current_match.get("existing_id") != target_id
+                        or existing != existing_by_id.get(target_id)):
                     failed_count += 1
                     continue
                 try:
                     update_existing_paper_from_import(existing, candidate, user_id, pdf_file=pdf_file)
-                except LibraryConflict:
+                except Exception as error:
+                    logger.warning("Could not confirm import update: %s", type(error).__name__)
                     failed_count += 1
                     continue
                 updated_count += 1
@@ -3158,6 +3255,15 @@ if "user_id" not in st.session_state:
     st.stop()
 
 
+# Reauthentication after expiry can reuse a session without passing through logout.
+workspace_owner = st.session_state.get("_workspace_owner")
+if workspace_owner and workspace_owner != get_current_user_id():
+    clear_library_caches()
+    auth = {key: st.session_state[key] for key in AUTH_SESSION_KEYS if key in st.session_state}
+    st.session_state.clear()
+    st.session_state.update(auth)
+st.session_state["_workspace_owner"] = get_current_user_id()
+
 st.sidebar.title("bunken")
 post_action_success = st.session_state.pop("post_action_success", None)
 if post_action_success:
@@ -3192,12 +3298,19 @@ if requested_item:
     st.session_state["detail_section"] = "概要"
 if st.session_state.get("active_menu") not in MENU_OPTIONS:
     st.session_state["active_menu"] = "追加"
-menu = st.sidebar.selectbox(
-    "メニュー",
-    MENU_OPTIONS,
-    index=MENU_OPTIONS.index(st.session_state["active_menu"]),
-)
-st.session_state["active_menu"] = menu
+menu = st.session_state["active_menu"]
+for menu_key in ("sidebar_view", "mobile_view"):
+    if st.session_state.get(menu_key) != menu:
+        st.session_state[menu_key] = menu
+st.sidebar.selectbox("メニュー", MENU_OPTIONS, key="sidebar_view", on_change=change_view, args=("sidebar_view",))
+with st.container(horizontal=True, vertical_alignment="center", key="mobile_switch"):
+    st.html('<span class="bunken-panel-title">bunken</span>', width="content")
+    st.selectbox("画面を切り替え", MENU_OPTIONS, key="mobile_view", label_visibility="collapsed",
+                 on_change=change_view, args=("mobile_view",))
+if menu != "インポート":
+    clear_import_preview()
+if menu != "研究":
+    save_on_exit(get_current_user_id())
 if menu != "追加":
     for key in ("last_added_paper", "add_match_review", "add_feedback"):
         st.session_state.pop(key, None)
@@ -3230,7 +3343,7 @@ if menu == "研究":
     research_records = fetch_list_records_cached(user_id)
     render_research(
         supabase, user_id, research_records, open_paper=open_library_detail, open_pdf=open_library_pdf,
-        filters=lambda: research_filters(user_id, research_records), refresh=clear_library_caches,
+        filters=lambda: research_filters(user_id, research_records), refresh=lambda: clear_library_caches(keep_pages=True),
     )
 
 elif menu == "ゴミ箱":
@@ -3308,7 +3421,7 @@ elif menu == "一覧":
     collections = [tree.rows[k] for k in tree.paths]
     collection_label_by_id = tree.paths
     collection_id_by_label = {label: key for key, label in tree.paths.items()}
-    with st.container(horizontal=True, vertical_alignment="center"):
+    with st.container(horizontal=True, vertical_alignment="center", key="library_heading"):
         st.subheader("文献一覧", width="content")
         library_summary = st.empty()
         if st.button("", icon=":material/refresh:", help="ライブラリを再読み込み", key="refresh_list"):
@@ -3463,7 +3576,10 @@ elif menu == "一覧":
         ]
         with toolbar:
             export_panel = st.popover("エクスポート", key="list_export", on_change="rerun", icon=":material/download:")
-            doi_popover = st.popover(f"DOI取得 ({len(missing_doi_records)})")
+            doi_popover = st.popover(
+                f"DOI取得 ({len(missing_doi_records)})",
+                key="list_missing_doi" if missing_doi_records else "list_no_missing_doi",
+            )
             metadata_popover = st.popover(f"メタデータ補完 ({len(doi_metadata_records)})")
         if export_panel.open:
             with export_panel:
@@ -3913,8 +4029,9 @@ elif menu == "一覧":
             selected_list_index = paper_ids.index(selected_list_paper_id)
 
             with pane_col2:
-                render_section_header("文献", f"{len(records)}件")
-                st.caption(f"一括操作で選択中: {len(selected_bulk_records)}件")
+                with st.container(horizontal=True, vertical_alignment="center", key="pane_heading"):
+                    st.text(f"文献 {len(records)}件", width="content")
+                    st.caption(f"選択中 {len(selected_bulk_records)}件", width="content")
                 with st.container(horizontal=True, vertical_alignment="center", key="pane_navigation"):
                     st.button(
                         "", icon=":material/chevron_left:", help="前の文献",
@@ -4455,15 +4572,7 @@ elif menu == "インポート":
         "インポート",
         "BibTeX、RIS、DOIリスト、PDFから取り込み前プレビューを作り、重複候補を確認してから登録します。",
     )
-    existing_result = fetch_user_papers(
-        supabase,
-        user_id,
-        columns=(
-            "id, item_id, title, authors, journal, year, doi, url, volume, issue, "
-            "pages, publisher, status, notes, pdf_path, updated_at"
-        ),
-    )
-    existing_records = existing_result.data or []
+    existing_records = fetch_list_records_cached(user_id)
 
     if candidates := st.session_state.get("research_import"):
         st.subheader("研究からの候補")
@@ -4518,21 +4627,16 @@ elif menu == "インポート":
             source_key="import_ris_file" if ris_file else "import_ris_text",
         )
 
+    lookups = import_state(user_id)
     with import_tab3:
         doi_text = st.text_area(
             "DOIを1行に1件ずつ入力",
             height=180,
             key=import_widget_key("import_doi_text"),
         )
-        doi_values, invalid_doi_lines = [], []
-        for line in doi_text.splitlines():
-            if not line.strip():
-                continue
-            doi = normalize_doi(line)
-            if DOI_RE.fullmatch(doi):
-                doi_values.append(doi)
-            else:
-                invalid_doi_lines.append(line.strip())
+        doi_values, invalid_doi_lines, repeats = doi_rows(doi_text)
+        if repeats:
+            st.caption(f"同じDOIの重複入力 {repeats}件をまとめました。")
         if invalid_doi_lines:
             st.warning("DOIとして読めない行があります。")
             st.dataframe(
@@ -4540,32 +4644,7 @@ elif menu == "インポート":
                 hide_index=True,
                 width="stretch",
             )
-        doi_candidates = []
-        if doi_values:
-            with st.spinner("Crossrefからメタデータを取得しています..."):
-                for doi in doi_values:
-                    metadata = fetch_doi(doi)
-                    if metadata:
-                        doi_candidates.append(
-                            {
-                                "title": metadata[0],
-                                "authors": metadata[1],
-                                "journal": metadata[2],
-                                "year": metadata[3],
-                                "volume": metadata[4],
-                                "issue": metadata[5],
-                                "pages": metadata[6],
-                                "publisher": metadata[7],
-                                "doi": doi,
-                            }
-                        )
-                    else:
-                        doi_candidates.append(
-                            {
-                                "doi": doi,
-                                "import_error": "Crossrefからメタデータを取得できませんでした",
-                            }
-                        )
+        doi_candidates = lookup_rows(doi_values, lookups, "import_doi")
         doi_submitted = render_import_candidates(
             doi_candidates,
             existing_records,
@@ -4580,44 +4659,7 @@ elif menu == "インポート":
             accept_multiple_files=True,
             key=import_widget_key("import_pdf_files"),
         )
-        pdf_candidates = []
-        if pdf_files:
-            with st.spinner("PDFからDOIを抽出し、Crossrefでメタデータを取得しています..."):
-                for pdf_file in pdf_files:
-                    pdf_bytes = pdf_file.getvalue()
-                    doi = extract_doi_from_pdf_bytes(pdf_bytes)
-                    extracted_title = extract_title_from_pdf_bytes(pdf_bytes)
-                    if doi:
-                        metadata = fetch_doi(doi)
-                        if metadata:
-                            pdf_candidates.append(
-                                {
-                                    "title": metadata[0],
-                                    "authors": metadata[1],
-                                    "journal": metadata[2],
-                                    "year": metadata[3],
-                                    "volume": metadata[4],
-                                    "issue": metadata[5],
-                                    "pages": metadata[6],
-                                    "publisher": metadata[7],
-                                    "doi": doi,
-                                }
-                            )
-                        else:
-                            pdf_candidates.append(
-                                {
-                                    "title": extracted_title or pdf_file.name,
-                                    "doi": doi,
-                                    "import_error": "DOIは見つかりましたがCrossref取得に失敗しました",
-                                }
-                            )
-                    else:
-                        pdf_candidates.append(
-                            {
-                                "title": extracted_title or pdf_file.name,
-                                "import_error": "PDFからDOIを抽出できませんでした",
-                            }
-                        )
+        pdf_candidates = lookup_rows(pdf_rows(pdf_files, lookups), lookups, "import_pdf")
         pdf_submitted = render_import_candidates(
             pdf_candidates,
             existing_records,
@@ -5332,8 +5374,12 @@ elif menu == "文書引用":
     user_id = get_current_user_id()
     with st.container(horizontal=True, vertical_alignment="center", key="word_citation_header"):
         st.header("Word文書の引用", width="content")
-        if st.button("Wordアドインの設定", key="documents_word_setup", icon=":material/description:"):
-            show_word_setup()
+        with st.container(horizontal=True, width="content", gap="small"):
+            if st.button("再読み込み", key="word_refresh", icon=":material/refresh:"):
+                fetch_list_records_cached.clear()
+                get_citation_usage_map_for_refs_cached.clear()
+            if st.button("Wordアドインの設定", key="documents_word_setup", icon=":material/description:"):
+                show_word_setup()
 
     try:
         documents_result = fetch_user_documents(supabase, user_id)
@@ -5348,20 +5394,15 @@ elif menu == "文書引用":
     if not documents:
         st.write("同期済みのWord文書はまだありません。Wordアドインで引用を挿入・更新すると表示されます。")
     else:
-        document_options = {
-            f"{doc.get('title') or '無題'} / {doc.get('citation_style') or '-'} / {doc.get('updated_at') or ''}": doc
-            for doc in documents
-        }
-        selected_label = st.selectbox("文書", list(document_options.keys()))
-        selected_document = document_options[selected_label]
+        try:
+            references = paper_index(fetch_list_records_cached(user_id), user_id)
+        except Exception:
+            references = None
+            st.warning("文献一覧を取得できないため、引用先を照合できません。再読み込みしてください。")
+        selected_document = choose_document(supabase, documents, references)
         selected_document_title = selected_document.get("title") or "無題"
-
-        st.write(f"文書名: {selected_document_title}")
-        st.write(f"引用スタイル: {selected_document.get('citation_style')}")
-        if selected_document.get("locale"):
-            st.write(f"ロケール: {selected_document.get('locale')}")
         if selected_document.get("updated_at"):
-            st.caption(f"最終同期: {selected_document['updated_at']}")
+            st.caption(f"文書の最終更新: {selected_document['updated_at']}")
 
         with st.expander("この同期文書を削除"):
             st.caption(
@@ -5379,39 +5420,41 @@ elif menu == "文書引用":
             ):
                 try:
                     delete_user_document(supabase, user_id, selected_document["id"])
-                    st.success("同期文書を削除しました。")
+                    get_citation_usage_map_for_refs_cached.clear()
+                    st.session_state["post_action_success"] = "同期文書を削除しました。"
                     st.rerun()
                 except Exception:
                     logger.exception("Failed to delete document")
                     st.error("同期記録を削除できませんでした。時間をおいてもう一度お試しください。")
 
-        document_style_label, document_style = render_csl_style_selector(
-            f"document_csl_style_{selected_document['id']}",
-            label="この文書のCSLスタイル",
-            default_style=selected_document.get("citation_style") or "vancouver",
-        )
-        style_col1, style_col2 = st.columns([2, 1])
-        with style_col1:
-            st.caption(f"保存予定: {document_style_label}")
-        with style_col2:
-            if st.button(
-                "CSLスタイルを保存",
-                key=f"save_document_style_{selected_document['id']}",
-                use_container_width=True,
-            ):
-                try:
-                    update_user_document_style_compat(
-                        supabase,
-                        user_id,
-                        selected_document["id"],
-                        document_style,
-                        locale=selected_document.get("locale") or "ja-JP",
-                    )
-                    st.success("この文書のCSLスタイルを保存しました。")
-                    st.rerun()
-                except Exception:
-                    logger.exception("Failed to update document CSL style")
-                    st.error("CSLスタイルを保存できませんでした。時間をおいてもう一度お試しください。")
+        with st.expander("文書の引用スタイル"):
+            document_style_label, document_style = render_csl_style_selector(
+                f"document_csl_style_{selected_document['id']}",
+                label="この文書のCSLスタイル",
+                default_style=selected_document.get("citation_style") or "vancouver",
+            )
+            style_col1, style_col2 = st.columns([2, 1])
+            with style_col1:
+                st.caption(f"保存予定: {document_style_label}")
+            with style_col2:
+                if st.button(
+                    "CSLスタイルを保存",
+                    key=f"save_document_style_{selected_document['id']}",
+                    use_container_width=True,
+                ):
+                    try:
+                        update_user_document_style_compat(
+                            supabase,
+                            user_id,
+                            selected_document["id"],
+                            document_style,
+                            locale=selected_document.get("locale") or "ja-JP",
+                        )
+                        st.session_state["post_action_success"] = "この文書のCSLスタイルを保存しました。"
+                        st.rerun()
+                    except Exception:
+                        logger.exception("Failed to update document CSL style")
+                        st.error("CSLスタイルを保存できませんでした。時間をおいてもう一度お試しください。")
 
         try:
             citations_result = fetch_document_citations(supabase, selected_document["id"])
@@ -5424,75 +5467,45 @@ elif menu == "文書引用":
         if not citations:
             st.write("この文書には同期済みの引用がありません。")
         else:
-            citation_paper_ids = []
-            for citation in citations:
-                for item in citation.get("citation_items") or []:
-                    if isinstance(item, dict) and item.get("paperId"):
-                        citation_paper_ids.append(str(item["paperId"]))
-            all_citation_paper_ids = list(citation_paper_ids)
-            citation_paper_ids = list(dict.fromkeys(citation_paper_ids))
-            paper_map = {}
-            if citation_paper_ids:
-                try:
-                    paper_result = fetch_user_papers_by_ids(
-                        supabase,
-                        user_id,
-                        citation_paper_ids,
-                        columns=(
-                            "id, item_id, title, authors, journal, year, doi, volume, "
-                            "issue, pages, publisher"
-                        ),
-                    )
-                    paper_map = {
-                        str(paper.get("id")): paper
-                        for paper in (paper_result.data or [])
-                        if paper.get("id")
-                    }
-                except Exception:
-                    logger.exception("Failed to fetch citation papers")
-                    st.warning("引用に使われた文献情報の一部を取得できませんでした。")
-
+            paper_map = references or {}
+            checked = check_and_filter(citations, references, selected_document["id"])
             citation_keyword = st.text_input(
                 "引用文・文献を検索",
                 key=f"document_citation_search_{selected_document['id']}",
             )
-            visible_citations = filter_document_citations(citations, paper_map, citation_keyword)
-            context_count = sum(1 for citation in citations if citation.get("context_text"))
-            missing_context_count = len(citations) - context_count
-            repeated_paper_count = sum(
-                1
-                for count in pd.Series(all_citation_paper_ids).value_counts().tolist()
-                if count > 1
-            ) if all_citation_paper_ids else 0
-            metric_col1, metric_col2, metric_col3, metric_col4 = st.columns(4)
-            metric_col1.metric("引用", len(citations))
-            metric_col2.metric("引用文あり", context_count)
-            metric_col3.metric("未同期", missing_context_count)
-            metric_col4.metric("複数回引用", repeated_paper_count)
+            visible_citations = filter_document_citations(checked, paper_map, citation_keyword)
 
             export_rows = build_document_citation_export_rows(visible_citations, paper_map)
             if export_rows:
-                export_df = pd.DataFrame(export_rows)
+                csv_title = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", selected_document_title)[:64]
                 st.download_button(
-                    "表示中の引用をCSV出力",
-                    data=export_df.to_csv(index=False).encode("utf-8-sig"),
-                    file_name=f"{selected_document_title}_citations.csv",
+                    f"該当する引用をCSV出力（{len(visible_citations)}件）",
+                    data=paper_utils_module.spreadsheet_csv(export_rows),
+                    file_name=f"{csv_title}_citations.csv",
                     mime="text/csv",
+                    on_click="ignore",
                 )
 
             st.subheader(f"引用一覧 ({len(visible_citations)}件)")
             if not visible_citations:
                 st.write("検索条件に一致する引用はありません。")
-            for citation in visible_citations:
+            start = 0
+            if len(visible_citations) > 20:
+                start = st.selectbox(
+                    "引用の表示範囲", range(0, len(visible_citations), 20),
+                    format_func=lambda i: f"{i + 1}～{min(i + 20, len(visible_citations))}件",
+                    key=f"word_citations_page_{selected_document['id']}",
+                )
+            for citation in visible_citations[start:start + 20]:
                 with st.container():
                     rendered_text = citation.get("rendered_text") or "引用"
                     context_text = citation.get("context_text") or ""
-                    sort_order = citation.get("sort_order") or "-"
-                    st.markdown(f"**{sort_order}. {rendered_text}**")
-                    if context_text:
-                        st.write(f"引用に使った文: {context_text}")
-                    else:
-                        st.caption("引用に使った文はまだ同期されていません。Wordアドインで参考文献を更新すると表示されます。")
+                    sort_order = citation_order(citation) or "-"
+                    st.text(f"{sort_order}. {rendered_text}")
+                    if citation["issues"]:
+                        st.caption("要確認：" + " / ".join(citation["issues"]))
+                    if context_text.strip():
+                        st.text(f"引用に使った文: {context_text}")
 
                     items = citation.get("citation_items") or []
                     if items:
@@ -5517,7 +5530,7 @@ elif menu == "文書引用":
                                 details.append(f"参考文献番号: {reference_number}")
                             if locator:
                                 details.append(f"位置: {locator}")
-                            st.write("- " + " / ".join(details))
+                            st.text("・" + " / ".join(details))
                     else:
                         st.caption("文献アイテムなし")
 
@@ -5527,7 +5540,7 @@ elif menu == "文書引用":
                         edited_sort_order = st.number_input(
                             "引用順",
                             min_value=1,
-                            value=int(citation.get("sort_order") or 1),
+                            value=citation_order(citation) or 1,
                             key=f"document_citation_sort_{citation['id']}",
                         )
                         edited_rendered_text = st.text_input(
@@ -5548,16 +5561,21 @@ elif menu == "文書引用":
                                 key=f"save_document_citation_{citation['id']}",
                                 use_container_width=True,
                             ):
-                                update_document_citation_compat(
-                                    supabase,
-                                    user_id,
-                                    citation["id"],
-                                    rendered_text=edited_rendered_text,
-                                    context_text=edited_context_text,
-                                    sort_order=edited_sort_order,
-                                )
-                                st.success("引用行を保存しました。")
-                                st.rerun()
+                                try:
+                                    update_document_citation_compat(
+                                        supabase,
+                                        user_id,
+                                        citation["id"],
+                                        rendered_text=edited_rendered_text,
+                                        context_text=edited_context_text,
+                                        sort_order=edited_sort_order,
+                                    )
+                                except Exception:
+                                    st.error("引用行を保存できませんでした。接続と入力内容を確認してください。")
+                                else:
+                                    get_citation_usage_map_for_refs_cached.clear()
+                                    st.session_state["post_action_success"] = "アプリの引用行を保存しました。Word本文は変わりません。"
+                                    st.rerun()
                         with edit_col2:
                             delete_confirm = st.text_input(
                                 "削除する場合は「削除」と入力",
@@ -5569,7 +5587,12 @@ elif menu == "文書引用":
                                 disabled=delete_confirm != "削除",
                                 use_container_width=True,
                             ):
-                                delete_document_citation_compat(supabase, citation["id"])
-                                st.success("アプリ側の引用行を削除しました。Word本文は削除されません。")
-                                st.rerun()
+                                try:
+                                    delete_document_citation_compat(supabase, citation["id"])
+                                except Exception:
+                                    st.error("引用行を削除できませんでした。再読み込みして確認してください。")
+                                else:
+                                    get_citation_usage_map_for_refs_cached.clear()
+                                    st.session_state["post_action_success"] = "アプリ側の引用行を削除しました。Word本文は削除されません。"
+                                    st.rerun()
                     st.divider()

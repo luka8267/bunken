@@ -58,7 +58,19 @@ Manual smoke test:
 - Check a shared reference in both map and list, and verify that no research
   lookup is made without an explicit request. Only preview new discoveries.
 - open duplicate history
-- open document citation view
+- Check both menus at phone width and the sidebar on desktop. Switch views
+  twice in succession; select a different card without losing bulk selections.
+- Start a device draft on a private test profile, commit a multiline observation,
+  reload, restore, stop and delete the draft. Verify JSON download still works
+  when browser storage is blocked. Check that two tabs cannot silently overwrite.
+  Type a measurement and click PDF without pressing Enter; after the viewer
+  opens, reload and restore the draft to verify that last change survived.
+- Retry an unsuccessful DOI in the DOI and PDF tabs. Verify the network count,
+  manually edited titles, tags and duplicate check before importing.
+- Search for a scanned Japanese/English sentence, open its page and search
+  again in the other search view. Verify cache reuse and OCR-off isolation.
+- Open Word sync overview, check a document with missing references and a
+  second document with the same title. Filter by problem and export results.
 
 ## 4. Word add-in checks
 

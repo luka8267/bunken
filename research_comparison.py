@@ -1,14 +1,13 @@
 """Compare structured observations without modifying library records."""
 
-import csv
 from html import escape
-from io import StringIO
 import re
 
 import streamlit as st
 from pydantic import TypeAdapter
 
 from paper_utils import has_attachment_path, normalize_doi, normalize_publication_pages
+from paper_utils import spreadsheet_csv as comparison_csv
 from research_project import BIB_FIELDS, MAX_PAPERS, PAGE_LABEL, Measurement, Name, paper_labels, reference_doi
 
 
@@ -25,25 +24,6 @@ def comparison_rows(project, papers):
         row[PAGE_LABEL] = str(measurement.page or "")
         rows.append(row)
     return rows
-
-
-def _csv_text(value):
-    # Preserve signed measurements, but don't let metadata run spreadsheet formulas.
-    if value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not re.fullmatch(
-        r"[+-](?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", value.strip()
-    ):
-        return "'" + value
-    return value
-
-
-def comparison_csv(rows):
-    output = StringIO(newline="")
-    writer = csv.writer(output)
-    if rows:
-        writer.writerow(map(_csv_text, rows[0]))
-        for row in rows:
-            writer.writerow(map(_csv_text, row.values()))
-    return output.getvalue().encode("utf-8-sig")
 
 
 def _edit_fields(project, prefix):
