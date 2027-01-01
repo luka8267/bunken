@@ -9,7 +9,8 @@ create schema auth;
 create schema storage;
 create table auth.users(id uuid primary key);
 create function auth.uid() returns uuid language sql stable as $$select current_setting('test.uid')::uuid$$;
-create table storage.objects(bucket_id text,name text,metadata jsonb,created_at timestamptz default now());
+create table storage.objects(bucket_id text,name text,metadata jsonb,created_at timestamptz default now(),
+                             version text default 'v1', archived_at timestamptz, is_delete_marker boolean);
 grant usage on schema auth,storage to authenticated;
 grant select on storage.objects to authenticated;
 create table public.papers(id uuid primary key,user_id uuid,title text,authors text,journal text,year int,doi text,
@@ -38,9 +39,24 @@ begin
 end $$;
 \ir ../../supabase/migrations/20270101025306_word_sync.sql
 \ir ../../supabase/migrations/20270101025326_library_write.sql
+grant select on public.profiles,public.papers,public.paper_tags to authenticated;
+\ir ../../supabase/migrations/20270101075553_bunken_drive_backup.sql
+do $$
+begin
+    assert not has_function_privilege('anon','public.bunken_backup_export()','execute');
+    assert not has_function_privilege('anon','public.bunken_backup_structure()','execute');
+    assert not has_table_privilege('anon','public.bunken_backup_status','select');
+    assert not has_table_privilege('authenticated','bunken_backups.structure_before_drive_20270101','select');
+    assert (select jsonb_array_length(columns)>15 and jsonb_array_length(routines)>0
+            from bunken_backups.structure_before_drive_20270101);
+    assert not (select prosecdef from pg_proc where oid='public.bunken_backup_export()'::regprocedure);
+end $$;
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000002');
 set local test.uid='00000000-0000-4000-8000-000000000001';
 insert into storage.objects(bucket_id,name,metadata) values ('paper-pdfs',auth.uid()::text||'/pdfs/a.pdf','{"size":12}');
+insert into storage.objects(bucket_id,name,metadata,is_delete_marker) values
+    ('paper-pdfs',auth.uid()::text||'/removed.pdf','{"size":8}',true),
+    ('elsewhere',auth.uid()::text||'/other.pdf','{"size":8}',false);
 -- Simulate the exact failure of the old multi-request synchronization.
 create function public.fail_removal() returns trigger language plpgsql as $$
 begin
@@ -149,7 +165,29 @@ begin
         perform public.create_library_item('{"user_id":"00000000-0000-4000-8000-000000000002"}','[]');
         raise exception 'cross-account insert accepted';
     exception when insufficient_privilege then null; end;
+    result := public.bunken_backup_export();
+    assert result->>'owner'=auth.uid()::text;
+    assert (select count(*) from jsonb_object_keys(result->'tables'))=15;
+    assert (select count(*) from jsonb_object_keys(public.bunken_backup_structure()))=15;
+    assert jsonb_array_length(result#>'{tables,items}')=1002;
+    assert jsonb_array_length(result#>'{tables,document_citations}')=1001;
+    assert result#>>'{tables,profiles,0,id}'=auth.uid()::text;
+    assert result#>>'{objects,0,name}'=file->>'path';
+    assert jsonb_array_length(result->'objects')=1;
+    insert into public.bunken_backup_status(user_id,file_count,succeeded_at) values (auth.uid(),1,now());
+    insert into public.bunken_backup_status(user_id,error_code) values (auth.uid(),'repository')
+        on conflict(user_id) do update set error_code=excluded.error_code;
+    assert (select succeeded_at is not null and error_code='repository' from public.bunken_backup_status);
     perform set_config('test.uid','00000000-0000-4000-8000-000000000002',true);
+    result := public.bunken_backup_export();
+    assert result->>'owner'=auth.uid()::text;
+    assert not exists(select from jsonb_each(result->'tables') where value<>'[]'::jsonb);
+    assert result->'objects'='[]'::jsonb;
+    assert not exists(select from public.bunken_backup_status);
+    begin
+        insert into public.bunken_backup_status(user_id) values ('00000000-0000-4000-8000-000000000001');
+        raise exception 'cross-account backup status write accepted';
+    exception when insufficient_privilege then null; end;
     assert not exists(select from public.search_word_library('','',''));
     assert not exists(select from public.library_storage_report());
     begin

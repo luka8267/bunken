@@ -3,6 +3,12 @@
 Use this before any Supabase schema change, migration, data repair, backfill, or
 delete/update operation.
 
+For an enrolled account, also run `python -m bunken_backup run --before-change`
+and check exit code 0 before making changes. This preserves an extra encrypted
+snapshot of that account's data and actual files outside the normal rotation.
+Keep the project-level DB backup below. See the [Google Drive guide](GOOGLE_DRIVE_BACKUP.md)
+for recovery and optional weekly `pg_dump` configuration.
+
 Run every command from the repository root. Do not use `supabase_migrations/` or
 `db_backups/` as the working directory.
 
@@ -24,6 +30,7 @@ For this app, back up at least these tables before DB changes:
 - `documents`
 - `document_citations`
 - `pdf_annotations`
+- `duplicate_merge_backups`
 
 If a change touches storage paths, also record the affected Storage bucket paths
 from `papers.pdf_path`, `papers.supporting_path`, and `attachments.storage_path`.

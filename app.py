@@ -72,6 +72,7 @@ from library_import import (  # noqa: E402
     clear_import_preview, doi_rows, import_state, keep_preview_edits, lookup_doi, lookup_rows, pdf_rows,
 )
 from library_collections import CollectionTree, load_memberships, scoped_papers, visible_counts  # noqa: E402
+from backup_status import render_backup_status  # noqa: E402
 from library_protection import LibraryConflict, read_item
 from import_batch import apply_rows, batch_key
 from library_files import stage_files  # noqa: E402
@@ -3234,6 +3235,7 @@ if menu != "追加":
         st.session_state.pop(key, None)
 
 render_chrome_extension_download_sidebar()
+render_backup_status(st, supabase, get_current_user_id())
 if st.sidebar.button("Wordアドインの設定", key="sidebar_word_setup", icon=":material/description:", width="stretch"):
     show_word_setup()
 st.sidebar.divider()

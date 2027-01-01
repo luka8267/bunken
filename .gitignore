@@ -8,3 +8,12 @@ supabase/.temp/
 *.backup
 *.sql.gz
 *.tar.gz
+
+# Local recovery material, app sessions and backup staging
+.bunken-backup/
+recovery.json
+drive-profile.json
+session.json
+cache.key
+rclone.conf
+bunken-restore-*/

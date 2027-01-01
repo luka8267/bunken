@@ -8,6 +8,7 @@
 - [Bibliography review and recovery](docs/BIBLIOGRAPHY_REVIEW.md)
 - [Operations runbook](docs/OPERATIONS_RUNBOOK.md)
 - [DB backup runbook](docs/DB_BACKUP_RUNBOOK.md)
+- [Encrypted personal backups to Google Drive · 設定と復元](docs/GOOGLE_DRIVE_BACKUP.md)
 - [Deployment](docs/DEPLOYMENT.md)
 - [Release checklist](docs/RELEASE_CHECKLIST.md)
 

@@ -7,6 +7,13 @@ This is the daily-use guide for the bunken literature manager.
 Open the Streamlit app and log in with your bunken account. Password reset uses
 the Supabase redirect URL configured in production.
 
+## Google ドライブへのバックアップ
+
+サイドバーの「バックアップ」で最終成功日時と添付ファイル件数を確認できます。
+保存には手元の端末での初回設定が必要です。[設定と復元の手順](GOOGLE_DRIVE_BACKUP.md)
+に従って、復元鍵を別の安全な場所に保管してください。Wordの同期済み引用を含みます。
+Word原稿とブラウザ内の研究ノートは別途保存してください。
+
 ## Add papers
 
 Use `追加` to add papers by:

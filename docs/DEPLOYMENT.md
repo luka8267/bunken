@@ -2,6 +2,20 @@
 
 The Word sync and library write changes require [a backup and two migrations before rollout](INTEGRITY_RELEASE.md).
 
+## Personal Google Drive backups
+
+Apply [the backup migration](../supabase/migrations/20270101075553_bunken_drive_backup.sql)
+once, after the preceding releases. Ship `backup_status.py`, `bunken_backup/__init__.py`
+and the [Japanese guide](GOOGLE_DRIVE_BACKUP.md) with the app. Run the backup
+client and its extra dependencies on the owner's machine. Keep Google credentials,
+session tokens, webhook URLs and recovery keys out of Streamlit and Git.
+
+The migration adds two caller-scoped functions and the self-reported status table.
+It saves the pre-change public catalog in the private
+`bunken_backups.structure_before_drive_20270101` table. For a UI rollback the
+previous app can run with the migration still present. Preserve the stored
+status and recovery records.
+
 This document covers the Streamlit web app. The Word add-in deployment is in
 the `word_addin` repository at `docs/DEPLOYMENT.md`.
 
