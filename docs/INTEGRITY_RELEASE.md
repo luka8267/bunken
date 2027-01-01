@@ -14,8 +14,9 @@
 2. [バックアップ手順](DB_BACKUP_RUNBOOK.md)に従い、リポジトリのルートからDBのバックアップを作成します。本番環境の操作を始める前に、復元手順とファイルの保管場所を確認してください。
 3. Supabaseの移行履歴を照合し、正規化済みの items、paper_items_view、document_citations が存在する環境で次のSQLを順に適用します。テスト用DBの初期化スクリプトを本番で実行しないでください。
 
-   - [Word検索・同期と版管理](../supabase/migrations/20270101000100_word_sync.sql)
-   - [文献・著者・添付・コレクションの一括保存と容量確認](../supabase/migrations/20270101000200_library_write.sql)
+   - [同じDBの非公開スキーマに15テーブルのスナップショットを作成](../supabase/migrations/20270101025225_backup_before_integrity.sql)
+   - [Word検索・同期と版管理](../supabase/migrations/20270101025306_word_sync.sql)
+   - [文献・著者・添付・コレクションの一括保存と容量確認](../supabase/migrations/20270101025326_library_write.sql)
 
 4. 下記の照会で関数の存在と権限を確認します。先に bunken を反映し、その後 word_addin のVercel APIと静的ファイルを一緒に反映します。新しいAPIは移行済みDBが必要です。新旧Wordクライアントの混在を避けるため、作業中の文書を保存してタスクペインを開き直してください。
 5. テストアカウントで文献編集、タグのみの検索、添付、既存原稿の同期を確認してからChrome拡張 0.3.1 を配布します。旧原稿の初回同期では比較を求められる場合があります。別アカウントの文献や添付候補が表示されないことも確認してください。
@@ -28,6 +29,21 @@ from pg_proc p
 where pronamespace = 'public'::regnamespace and proname in
 ('sync_word_document','search_word_library','save_library_item','create_library_item','add_library_file','library_storage_report');
 -- 6件。各行は prosecdef=false、signed_in=true、anonymous=false。
+```
+
+## 適用済みの環境
+
+2027年1月1日の本番反映では、Supabaseが発行した上記3件の移行番号を使用しました。適用済みのSQLは再実行しません。
+
+復旧用コピーは同じプロジェクトの `bunken_backups.library_before_integrity_20270101` にあります。対象はアプリの15テーブルで、添付ファイルのパスを含みます。AuthとStorageのファイル本体は含みません。DB全体の障害に備える外部バックアップは別途必要です。アプリからのアクセスを防ぐため、権限を剥奪し、RLSの許可ポリシーを設定していません。
+
+復元の際は、管理者が必要なテーブルだけを検証環境で照合し、[復旧手順](DB_BACKUP_RUNBOOK.md) に従って必要な行だけを戻します。以下はデータを書き換えず文献の復元件数を確認する例です。
+
+```sql
+select count(*) as recoverable_items
+from bunken_backups.library_before_integrity_20270101 b
+cross join lateral jsonb_populate_recordset(null::public.items, b.snapshot) i
+where b.relation_name = 'items';
 ```
 
 ## テスト

@@ -4,6 +4,7 @@ begin;
 set local client_min_messages = warning;
 create role authenticated;
 create role anon;
+create role service_role;
 create schema auth;
 create schema storage;
 create table auth.users(id uuid primary key);
@@ -23,8 +24,20 @@ create table public.paper_tags(paper_id uuid,tag_id bigint);
 \ir ../../supabase/migrations/20260517113913_add_document_citation_context_text.sql
 \ir ../../supabase/migrations/20260521001351_add_duplicate_merge_backups.sql
 \ir ../../supabase/migrations/20260521001605_grant_duplicate_merge_backups_access.sql
-\ir ../../supabase/migrations/20270101000100_word_sync.sql
-\ir ../../supabase/migrations/20270101000200_library_write.sql
+\ir ../../supabase/migrations/20260524232031_add_pdf_annotations.sql
+insert into public.profiles values ('00000000-0000-4000-8000-000000000001');
+\ir ../../supabase/migrations/20270101025225_backup_before_integrity.sql
+do $$
+begin
+    assert (select count(*) from bunken_backups.library_before_integrity_20270101)=15;
+    assert (select count(*) from bunken_backups.library_before_integrity_20270101 b
+            cross join lateral jsonb_populate_recordset(null::public.profiles,b.snapshot) p
+            where b.relation_name='profiles' and p.id='00000000-0000-4000-8000-000000000001')=1;
+    assert not has_table_privilege('authenticated','bunken_backups.library_before_integrity_20270101','SELECT');
+    assert not has_table_privilege('anon','bunken_backups.library_before_integrity_20270101','SELECT');
+end $$;
+\ir ../../supabase/migrations/20270101025306_word_sync.sql
+\ir ../../supabase/migrations/20270101025326_library_write.sql
 insert into auth.users values ('00000000-0000-4000-8000-000000000001'),('00000000-0000-4000-8000-000000000002');
 set local test.uid='00000000-0000-4000-8000-000000000001';
 insert into storage.objects(bucket_id,name,metadata) values ('paper-pdfs',auth.uid()::text||'/pdfs/a.pdf','{"size":12}');
