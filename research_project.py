@@ -3,7 +3,6 @@
 from hashlib import sha256
 import re
 from typing import Annotated, Literal
-from urllib.parse import unquote
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -32,11 +31,6 @@ def reference_doi(raw):
     if not re.match(r"^(?:(?:https?://)?(?:dx\.)?doi\.org/|doi:\s*|10\.)", raw, re.I):
         return ""
     value = normalize_doi(raw).casefold()
-    # Some older DOI suffixes end with balanced parentheses.
-    original = unquote(re.split(r"[?#]", raw, maxsplit=1)[0]).rstrip(".,;]")
-    if original.endswith(")"):
-        closing = len(original) - len(original.rstrip(")"))
-        value += ")" * min(closing, max(0, value.count("(") - value.count(")")))
     if len(value) > 300 or not re.fullmatch(r"10\.\d{4,9}/[a-z0-9._;()/:+~!$&'*=@,-]+", value):
         return ""
     if any(part in ("..", ".") for part in value.split("/")):

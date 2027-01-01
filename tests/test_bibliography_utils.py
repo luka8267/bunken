@@ -98,6 +98,25 @@ class MemoryDB:
     def table(self, name):
         return MemoryQuery(self, name)
 
+    def rpc(self, name, params):
+        assert name == "save_library_item"
+
+        def execute():
+            key = params["p_item"]
+            result = (self.table("items").update(params["p_fields"]).eq("id", key)
+                      .eq("updated_at", params["p_expected"]).execute())
+            assert result.data
+            authors = params["p_authors"]
+            if authors is not None:
+                rows = [{"item_id": key, "creator_type": "author", "position": n, **author}
+                        for n, author in enumerate(authors, 1)]
+                self.table("creators").upsert(rows, "item_id,creator_type,position").execute()
+                (self.table("creators").delete().eq("item_id", key).eq("creator_type", "author")
+                 .gt("position", len(rows)).execute())
+            return SimpleNamespace(data="t2")
+
+        return SimpleNamespace(execute=execute)
+
     def upload(self, path, body, options):
         self.events.append("backup:upload")
         self.files[path] = body

@@ -112,19 +112,8 @@ def _read_authors(client, item_id):
     return _author_values(read_author_rows(client, item_id))
 
 
-def _set_authors(client, item_id, authors):
-    rows = [
-        {"item_id": item_id, "creator_type": "author", "position": index, **author}
-        for index, author in enumerate(authors, 1)
-    ]
-    if rows:
-        client.table("creators").upsert(rows, on_conflict="item_id,creator_type,position").execute()
-    (client.table("creators").delete().eq("item_id", item_id).eq("creator_type", "author")
-     .gt("position", len(rows)).execute())
-
-
-def write_item(client, item, fields, *, authors=None, source="編集"):
-    """Save the inverse patch with the item before replacing any author rows."""
+def write_item(client, item, fields, *, authors=None, source="編集", files=None, collections=None):
+    """Commit the inverse patch, changed authors and attachments together."""
     fields = dict(fields)
     extra = dict(item.get("extra") or {})
     if "extra" in fields:
@@ -149,12 +138,24 @@ def write_item(client, item, fields, *, authors=None, source="編集"):
         revision = {"id": uuid4().hex, "at": _now(), "source": source, "changes": changes}
         extra[HISTORY_KEY] = [revision, *revisions[:HISTORY_LIMIT - 1]]
         fields["extra"] = extra
-    _write(client, item, fields)
-    if "authors" in changes:
-        try:
-            _set_authors(client, item["id"], authors)
-        except Exception as error:
-            raise LibraryConflict("文献本体は保存済みですが、著者の更新が未完了です。変更履歴を確認してください。") from error
+    if "authors" not in changes and not files and collections is None:
+        return _write(client, item, fields)
+    try:
+        result = client.rpc("save_library_item", {
+            "p_item": item["id"], "p_expected": item.get("updated_at"), "p_fields": fields,
+            "p_authors": authors if "authors" in changes else None,
+            "p_files": files or {}, "p_collections": collections,
+        }).execute()
+    except Exception as error:
+        if getattr(error, "code", None) == "PT409":
+            if files:
+                from library_files import discard_staged
+                discard_staged(client, item["user_id"], files)
+            raise LibraryConflict("文献または添付ファイルが変更されました。再読み込みしてください。") from error
+        # A lost response can follow a successful commit. Never delete a possibly linked file.
+        raise LibraryConflict("保存結果を確認できません。再読み込みして文献と添付ファイルを確認してください。") from error
+    if not result.data:
+        raise LibraryConflict("保存結果を確認できません。再読み込みしてください。")
 
 
 def get_revisions(client, user_id, item_id):

@@ -1,0 +1,11 @@
+[
+  ["https://scholar.google.com/scholar?q=10.1021%2Fjp512766r", "10.1021/jp512766r"],
+  ["10.1234/x~y,z", "10.1234/x~y,z"],
+  ["10.1234/example(2024)", "10.1234/example(2024)"],
+  ["(10.1234/a(b)).", "10.1234/a(b)"],
+  ["https://doi.org/10.1021/jp953141%2B?ref=abc", "10.1021/jp953141+"],
+  ["https://dx.doi.org/10.1234/p#notes", "10.1234/p"],
+  ["doi: 10.1002/1521-3773(20020104)41:1<48::aid-anie48>3.0.co;2-u", "10.1002/1521-3773(20020104)41:1<48::aid-anie48>3.0.co;2-u"],
+  ["https://www.degruyterbrill.com/document/doi/10.1515/pac-2025-0555/html", "10.1515/pac-2025-0555"],
+  ["<10.1234/text/html>", "10.1234/text/html"]
+]

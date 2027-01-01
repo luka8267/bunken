@@ -198,6 +198,7 @@ def diagnose_paper(record):
 _REVIEW_FIELDS = (*bibliography.FIELDS, "url", "author_list", "item_type", "id", "item_id", "user_id", "updated_at")
 _FORMATS = {
     "Word": ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    "Word（APA）": ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     "RIS": ("ris", "application/x-research-info-systems"),
     "BibTeX": ("bib", "application/x-bibtex"),
 }
@@ -278,10 +279,14 @@ def _export_data(file_format, snapshot):
         for field in _LABELS:
             if field in row and field != "authors" and (row[field] is None or _has_placeholder(row[field])):
                 row[field] = ""
-        if file_format == "Word":
+        if file_format in ("Word", "Word（APA）"):
             row["title"] = bibliography.clean_text(row.get("title"))
             row["authors"] = bibliography.clean_text(row.get("authors") or row.get("author_list"))
         rows.append(row)
+    if file_format == "Word（APA）":
+        from apa_document import ApaDocument
+        items = [dict(papers.paper_to_csl_json(row), id=str(i)) for i, row in enumerate(rows)]
+        return papers.export_to_word_bytes(rows, apa=ApaDocument(items, papers.get_csl_style_path("APA"))).getvalue()
     if file_format == "Word":
         return papers.export_to_word_bytes(rows).getvalue()
     if file_format == "RIS":

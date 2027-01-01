@@ -547,6 +547,19 @@ class LibrarySafetyTests(unittest.TestCase):
             self.assertEqual(app.text_area(key="import_ris_text").value, ris)
             self.assertEqual(create.call_count, 2)
 
+    def test_import_retry_never_resubmits_successful_rows(self):
+        app, _ = self.run_library("インポート")
+        text = "TY  - JOUR\nTI  - First\nER  -\nTY  - JOUR\nTI  - Second\nER  -"
+        app.text_area(key="import_ris_text").input(text).run()
+        with patch("paper_utils.create_user_paper", side_effect=[{}, TimeoutError(), {}]) as create:
+            with self.assertLogs(level="ERROR"):
+                app.button(key="import_ris_apply").click().run()
+            self.assertFalse(app.exception)
+            app.button(key="import_ris_retry_save").click().run()
+            self.assertFalse(app.exception)
+        self.assertEqual([call.args[2] for call in create.call_args_list], ["First", "Second", "Second"])
+        self.assertFalse(any(b.key == "import_ris_retry_save" for b in app.button))
+
     def test_import_preserves_unfinished_rows_and_warns_on_partial_save(self):
         app, _ = self.run_library("インポート")
         text = "TY  - JOUR\nTI  - Study 1\nDO  - 10.1234/test1\nER  -\nTY  - JOUR\nTI  - New\nER  -"

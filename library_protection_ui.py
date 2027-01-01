@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import streamlit as st
 
+from library_files import render_storage_report
 from library_protection import (
     FIELD_LABELS, HISTORY_LIMIT, LibraryConflict, display_value, get_revisions,
     restore_revision, revision_preview,
@@ -27,6 +28,7 @@ def _date(value):
 
 def render_trash(client, user_id, clear_caches):
     st.header("ゴミ箱")
+    render_storage_report(client, user_id)
     try:
         papers = fetch_trashed_papers(client, user_id)
     except Exception:

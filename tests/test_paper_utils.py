@@ -868,23 +868,20 @@ ER  -
 
     def test_manual_metadata_updates_item_and_author_rows(self):
         supabase = FakeSupabase({"items": [{"id": "i1", "user_id": "u1", "extra": {"keep": "yes"}}]})
+        supabase.rpc_results["save_library_item"] = "after"
         update_paper_details(
             supabase, "u1", "p1", "未読", "note", item_id="i1",
             title="Corrected title", authors="Alice, Bob", journal="Journal", year="2026",
         )
-        fields = next(call[2] for call in supabase.calls if call[:2] == ("items", "update"))
+        params, = [call[2] for call in supabase.calls if call[:2] == ("rpc", "save_library_item")]
+        fields = params["p_fields"]
+        self.assertEqual(params["p_item"], "i1")
+        self.assertFalse(any(call[1] in ("update", "upsert", "delete") for call in supabase.calls))
         self.assertEqual(fields["publication_title"], "Journal")
         self.assertEqual(fields["title"], "Corrected title")
         self.assertEqual(fields["year"], 2026)
         self.assertEqual(fields["extra"]["keep"], "yes")
-        authors = next(call[2] for call in supabase.calls if call[:2] == ("creators", "upsert"))
-        self.assertEqual([row["literal_name"] for row in authors], ["Alice", "Bob"])
-        self.assertEqual([row["position"] for row in authors], [1, 2])
-        self.assertIn(("creators", "upsert_options", {"on_conflict": "item_id,creator_type,position"}), supabase.calls)
-        self.assertIn(("creators", "eq", "creator_type", "author"), supabase.calls)
-        self.assertIn(("creators", "gt", "position", 2), supabase.calls)
-        operations = [call[:2] for call in supabase.calls]
-        self.assertLess(operations.index(("creators", "upsert")), operations.index(("creators", "delete")))
+        self.assertEqual([row["literal_name"] for row in params["p_authors"]], ["Alice", "Bob"])
 
     def test_metadata_edit_does_not_touch_authors_when_omitted(self):
         supabase = FakeSupabase({"items": [{"id": "i1", "user_id": "u1", "extra": {}}]})
@@ -896,12 +893,16 @@ ER  -
             "items": [{"id": "i1", "user_id": "u1", "extra": {}}],
             "creators": [{"item_id": "i1", "creator_type": "author", "position": 1, "literal_name": "Alice"}],
         })
+        supabase.rpc_results["save_library_item"] = "after"
         update_paper_details(supabase, "u1", "p1", "未読", "note", item_id="i1", authors="", journal="", year="")
-        fields = next(call[2] for call in supabase.calls if call[:2] == ("items", "update"))
+        params, = [call[2] for call in supabase.calls if call[:2] == ("rpc", "save_library_item")]
+        fields = params["p_fields"]
+        self.assertEqual(params["p_item"], "i1")
+        self.assertFalse(any(call[1] in ("update", "upsert", "delete") for call in supabase.calls))
         self.assertIsNone(fields["year"])
         self.assertEqual(fields["publication_title"], "")
         self.assertFalse(any(call[:2] == ("creators", "upsert") for call in supabase.calls))
-        self.assertIn(("creators", "gt", "position", 0), supabase.calls)
+        self.assertEqual(params["p_authors"], [])
 
     def test_metadata_edit_rejects_invalid_input_before_database_access(self):
         for fields in ({"title": " "}, {"year": "20xx"}, {"year": "2026.5"}, {"year": "0"}, {"year": "10000"}):

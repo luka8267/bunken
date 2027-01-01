@@ -2,6 +2,7 @@
 
 ## Development docs
 
+- [文献とWord引用の保存機能・DB移行手順](docs/INTEGRITY_RELEASE.md)
 - [Development plan](docs/DEVELOPMENT_PLAN.md)
 - [User manual](docs/USER_MANUAL.md)
 - [Bibliography review and recovery](docs/BIBLIOGRAPHY_REVIEW.md)

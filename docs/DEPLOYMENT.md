@@ -1,5 +1,7 @@
 # Deployment
 
+The Word sync and library write changes require [two migrations before rollout](INTEGRITY_RELEASE.md).
+
 This document covers the Streamlit web app. The Word add-in deployment is in
 the `word_addin` repository at `docs/DEPLOYMENT.md`.
 

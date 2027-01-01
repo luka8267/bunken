@@ -6,6 +6,7 @@ import streamlit as st
 
 import paper_utils as papers
 from library_collections import CollectionTree
+from library_files import stage_files
 from library_protection import LibraryConflict, TRASH_STATUS
 
 
@@ -243,8 +244,9 @@ def render_add_paper(client, user_id, *, fetch_doi, fetch_url, normalize_url, fi
         failed = []
         try:
             order = papers.get_next_display_order(client, user_id)
-            pdf_path = papers.upload_pdf_to_storage(client, pdf, user_id) if pdf else None
-            supporting_path = papers.upload_supporting_file_to_storage(client, supporting, user_id) if supporting else None
+            files = stage_files(client, user_id, {}, pdf, supporting)
+            pdf_path = files.get("pdf", {}).get("path")
+            supporting_path = files.get("supporting", {}).get("path")
             paper = papers.create_user_paper(
                 client, user_id, title, authors, journal, year, doi, url, pdf_path, supporting_path,
                 status, notes, order, volume, issue, pages, publisher,

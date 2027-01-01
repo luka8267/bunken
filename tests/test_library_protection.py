@@ -49,7 +49,7 @@ class ProtectionTests(TestCase):
         self.assertEqual(self.db.events, ["items:update"])
 
     def test_identical_author_list_skips_writes_and_explicit_clear_is_recoverable(self):
-        with patch.object(protect, "_set_authors") as replace:
+        with patch.object(self.db, "rpc") as replace:
             protect.write_item(self.db, self.item, {"title": "New title"}, authors=[{"literal_name": "Wrong name"}])
             replace.assert_not_called()
         item, revisions = protect.get_revisions(self.db, "u1", "i1")
@@ -170,23 +170,41 @@ class ProtectionTests(TestCase):
         self.assertEqual(find(db, "u1", "study x", 2025, "")[1], [no_year])
         self.assertEqual(find(db, "u1", "study x", 2026, "10.1234/z")[1], [no_year])
 
-    def test_registration_preserves_version_and_never_retries_parent_after_child_failure(self):
+    def test_registration_writes_authors_and_files_in_one_request(self):
         item = {"id": "new", "updated_at": "v1"}
-        db = FakeSupabase({"items": [item]}, failures={
-            "creators": paper_utils.APIError({"message": 'relation "creators" does not exist'}),
-        })
+        db = FakeSupabase({}, rpc_results={"create_library_item": item})
+        paper = paper_utils.create_user_paper(
+            db, "u1", "Title", ["Lo Presti, Leo", "Group"], "J", None, "", "",
+            "u1/pdfs/new", "u1/supporting/new", "未読", "", 1,
+        )
+        self.assertEqual(paper, {**item, "item_id": "new"})
+        self.assertEqual(len(db.calls), 1)
+        self.assertEqual(db.calls[0][:2], ("rpc", "create_library_item"))
+        params = db.calls[0][2]
+        self.assertIsNone(params["p_fields"]["year"])
+        self.assertEqual(params["p_authors"], [{"last_name": "Lo Presti", "first_name": "Leo"},
+                                               {"literal_name": "Group"}])
+        self.assertEqual(params["p_files"], {"pdf": {"path": "u1/pdfs/new"},
+                                            "supporting": {"path": "u1/supporting/new"}})
+
+    def test_registration_never_retries_after_error_or_ambiguous_result(self):
+        db = FakeSupabase({})
         args = (db, "u1", "Title", "A", "J", None, "", "", None, None, "未読", "", 1)
-        with self.assertRaises(paper_utils.PartialPaperCreation) as partial:
+        with self.assertRaises(protect.LibraryConflict):
             paper_utils.create_user_paper(*args)
-        self.assertEqual(partial.exception.paper, {**item, "item_id": "new"})
-        self.assertEqual(partial.exception.failed_fields, ["著者"])
-        self.assertEqual([c[0] for c in db.calls if c[1] == "insert"], ["items", "creators"])
-        self.assertIsNone(db.calls[0][2]["year"])
-        db.calls.clear()
-        db.failures["items"] = paper_utils.APIError({"message": 'permission denied for table items'})
-        with self.assertRaises(paper_utils.APIError):
+        for error in (TimeoutError(), paper_utils.APIError({"message": 'relation "creators" does not exist'}),
+                      paper_utils.APIError({"message": 'permission denied for table items'})):
+            with patch.object(db, "rpc", side_effect=error) as rpc, self.assertRaises(type(error)):
+                paper_utils.create_user_paper(*args)
+            rpc.assert_called_once()
+        missing = paper_utils.APIError({"code": "PGRST202", "message": "Could not find the function"})
+        with patch.object(db, "rpc", side_effect=missing), self.assertRaises(protect.LibraryConflict):
             paper_utils.create_user_paper(*args)
-        self.assertEqual([c[0] for c in db.calls if c[1] == "insert"], ["items"])
+        self.assertFalse(any(c[1] == "insert" for c in db.calls))
+        db.failures["items"] = paper_utils.APIError({"message": 'relation "items" does not exist'})
+        db.tables["papers"] = [{"id": "legacy"}]
+        with patch.object(db, "rpc", side_effect=missing):
+            self.assertEqual(paper_utils.create_user_paper(*args), {"id": "legacy", "item_id": None})
 
     def test_next_order_reserves_the_position_of_the_latest_trashed_item(self):
         db = FakeSupabase({"paper_items_view": [
@@ -240,14 +258,15 @@ class ProtectionTests(TestCase):
                 paper_utils.delete_paper(self.db, "u1", {"id": "1"})
         self.assertFalse(self.db.events)
 
-    def test_revision_remains_recoverable_on_failed_author_write(self):
-        with patch.object(protect, "_set_authors", side_effect=RuntimeError("write rejected")):
-            with self.assertRaisesRegex(protect.LibraryConflict, "未完了"):
+    def test_failed_author_save_cannot_leave_partial_revision(self):
+        before = copy.deepcopy(self.db.tables)
+        with patch.object(self.db, "rpc", side_effect=RuntimeError("write rejected")) as rpc:
+            with self.assertRaisesRegex(protect.LibraryConflict, "保存結果"):
                 paper_utils.update_paper_details(self.db, "u1", "1", "読書中", "note",
                                                  item_id="i1", title="New", authors="A, B")
-        item, revisions = protect.get_revisions(self.db, "u1", "i1")
-        preview = protect.revision_preview(self.db, item, revisions[0])
-        self.assertEqual(preview["authors"]["before"][0]["literal_name"], "Wrong name")
-        protect.restore_revision(self.db, "u1", "i1", revisions[0]["id"], item["updated_at"], preview)
-        self.assertEqual(self.item["title"], "An accurate title")
-        self.assertEqual(self.db.tables["creators"][0]["literal_name"], "Wrong name")
+        rpc.assert_called_once()
+        params = rpc.call_args.args[1]
+        self.assertEqual(params["p_expected"], "t1")
+        delta = params["p_fields"]["extra"][protect.HISTORY_KEY][0]["changes"]
+        self.assertEqual(delta["authors"]["before"][0]["literal_name"], "Wrong name")
+        self.assertEqual(self.db.tables, before)

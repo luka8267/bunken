@@ -21,3 +21,23 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m py_compile app.py paper_utils.py auth_utils.py tests/test_paper_utils.py tests/test_auth_utils.py
       - run: python -m unittest discover -s tests -v
+
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -X -h localhost -U postgres -d postgres -f tests/sql/integrity.sql
+        env:
+          PGPASSWORD: test-only

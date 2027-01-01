@@ -7,8 +7,8 @@ import re
 import unicodedata
 import uuid
 import zipfile
-from urllib.parse import unquote
 
+from doi_utils import DOI_RE, normalize_identifier
 from docx import Document
 from library_collections import CollectionTree
 from library_protection import (
@@ -44,13 +44,13 @@ PAPER_ITEMS_VIEW = "paper_items_view"
 ITEM_METADATA_COLUMNS = ("volume", "issue", "pages", "publisher", "item_type")
 SAFE_STORAGE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 SAFE_STORAGE_EXT_RE = re.compile(r"[^A-Za-z0-9]")
-DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.IGNORECASE)
+
 MAX_STORAGE_BASENAME_LENGTH = 80
 READING_STATUSES = ["未読", "読書中", "読了", "再読したい", "引用予定"]
 SORT_OPTIONS = ["追加順", "年（新しい順）", "年（古い順）", "タイトル", "ステータス"]
 CSL_STYLE_OPTIONS = {
     "APA": "apa",
-    "Vancouver": "vancouver",
+    "Vancouver": "nlm-citation-sequence",
     "Nature": "nature",
     "ACS": "american-chemical-society",
     "IEEE": "ieee",
@@ -185,35 +185,11 @@ def normalize_publication_pages(*values):
 
 def normalize_doi(doi):
     doi = normalize_json_value(doi)
-    if doi is None:
-        return ""
-    raw = str(doi).strip()
-    is_url = re.match(r"^(?:https?://|(?:dx\.)?doi\.org/)", raw, re.IGNORECASE)
-    if is_url:
-        raw = re.split(r"[?#]", raw, maxsplit=1)[0]
-    text = unquote(raw)
-    if not isinstance(doi, str):
-        match = DOI_RE.search(text)
-        return match.group(0).rstrip(").,;]") if match else ""
-    if not text:
-        return ""
-    text = re.sub(r"^doi:\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"^(?:https?://)?(?:dx\.)?doi\.org/", "", text, flags=re.IGNORECASE)
-    if text.lower().startswith(("http://", "https://")):
-        match = DOI_RE.search(text)
-        if match:
-            text = match.group(0)
-            if re.match(r"^https?://(?:www\.)?degruyter(?:brill)?\.com/", raw, re.IGNORECASE):
-                text = re.sub(r"/html$", "", text, flags=re.IGNORECASE)
-    text = text.strip().strip("<>").rstrip(").,;]")
-    return text
+    return normalize_identifier(doi, extract=not isinstance(doi, str))
 
 
 def extract_doi_from_text(text):
-    match = DOI_RE.search(text or "")
-    if not match:
-        return ""
-    return match.group(0).rstrip(").,;]")
+    return normalize_identifier(text, extract=True)
 
 
 def normalize_title_for_match(title):
@@ -746,24 +722,6 @@ def get_next_display_order(supabase, user_id):
         return highest("papers") + 1
 
 
-def create_attachment_row(supabase, user_id, item_id, kind, storage_path):
-    if not is_storage_path(storage_path):
-        return
-
-    (
-        supabase.table("attachments")
-        .insert(
-            {
-                "item_id": item_id,
-                "user_id": user_id,
-                "kind": kind,
-                "storage_path": storage_path,
-            }
-        )
-        .execute()
-    )
-
-
 def author_rows_for_input(authors):
     # RIS AU lines and BibTeX "and" delimit people, not the comma in "family, given".
     grouped = isinstance(authors, list)
@@ -785,22 +743,6 @@ def author_rows_for_input(authors):
                 continue
         rows.append({"literal_name": name})
     return rows
-
-
-def create_item_creator_rows(supabase, item_id, authors):
-    for position, author in enumerate(author_rows_for_input(authors), start=1):
-        (
-            supabase.table("creators")
-            .insert(
-                {
-                    "item_id": item_id,
-                    "creator_type": "author",
-                    **author,
-                    "position": position,
-                }
-            )
-            .execute()
-        )
 
 
 class PartialPaperCreation(RuntimeError):
@@ -857,27 +799,15 @@ def create_item_backed_paper(
         if value:
             item_payload[field] = value
 
-    item_result = (
-        supabase.table("items")
-        .insert(item_payload)
-        .execute()
-    )
-    item = item_result.data[0]
-    item_id = item["id"]
-    paper = {"id": str(item_id), "item_id": item_id, "updated_at": item.get("updated_at")}
-    failed = []
-    try:
-        create_item_creator_rows(supabase, item_id, authors)
-    except Exception as error:
-        failed.append(("著者", error))
-    for kind, path, label in (("pdf", pdf_path, "PDF"), ("supporting", supporting_path, "サポーティング資料")):
-        try:
-            create_attachment_row(supabase, user_id, item_id, kind, path)
-        except Exception as error:
-            failed.append((label, error))
-    if failed:
-        raise PartialPaperCreation(paper, [label for label, _ in failed]) from failed[0][1]
-    return paper
+    files = {kind: {"path": path} for kind, path in (("pdf", pdf_path), ("supporting", supporting_path))
+             if is_storage_path(path)}
+    result = supabase.rpc("create_library_item", {
+        "p_fields": item_payload, "p_authors": author_rows_for_input(authors), "p_files": files,
+    }).execute()
+    item = result.data
+    if not isinstance(item, dict) or not item.get("id") or not item.get("updated_at"):
+        raise LibraryConflict("文献の登録結果を確認できません。一覧を再読み込みしてください。")
+    return {"id": str(item["id"]), "item_id": item["id"], "updated_at": item["updated_at"]}
 
 
 def create_legacy_paper(
@@ -943,70 +873,22 @@ def create_user_paper(
     publisher="",
     item_type="journalArticle",
 ):
+    args = (supabase, user_id, title, authors, journal, year, doi, url, pdf_path, supporting_path,
+            status, notes, display_order, volume, issue, pages, publisher, item_type)
     try:
-        try:
-            return create_item_backed_paper(
-                supabase,
-                user_id,
-                title,
-                authors,
-                journal,
-                year,
-                doi,
-                url,
-                pdf_path,
-                supporting_path,
-                status,
-                notes,
-                display_order,
-                volume,
-                issue,
-                pages,
-                publisher,
-                item_type,
-            )
-        except APIError as error:
-            if not is_missing_metadata_column_error(error) or is_permission_error(error):
-                raise
-            return create_item_backed_paper(
-                supabase,
-                user_id,
-                title,
-                authors,
-                journal,
-                year,
-                doi,
-                url,
-                pdf_path,
-                supporting_path,
-                status,
-                notes,
-                display_order,
-            )
+        return create_item_backed_paper(*args)
     except APIError as error:
-        if not is_missing_relation_error(error) or is_permission_error(error):
+        # Never replay a failed or ambiguous write in the legacy library. Only
+        # allow old installations that lack BOTH the RPC and the items table.
+        if getattr(error, "code", None) != "PGRST202" or is_permission_error(error):
             raise
-
-    return create_legacy_paper(
-        supabase,
-        user_id,
-        title,
-        authors,
-        journal,
-        year,
-        doi,
-        url,
-        pdf_path,
-        supporting_path,
-        status,
-        notes,
-        display_order,
-        volume,
-        issue,
-        pages,
-        publisher,
-        item_type,
-    )
+        try:
+            supabase.table("items").select("id").limit(1).execute()
+        except APIError as lookup_error:
+            if is_missing_relation_error(lookup_error) and not is_permission_error(lookup_error):
+                return create_legacy_paper(*args)
+            raise
+        raise LibraryConflict("文献保存に必要なDB更新が適用されていません。") from error
 
 
 def fetch_user_documents(supabase, user_id):
@@ -2904,16 +2786,24 @@ def extract_title_from_pdf_bytes(pdf_bytes):
     return max(candidates[:8], key=len)[:300]
 
 
-def export_to_word_bytes(papers):
+def export_to_word_bytes(papers, *, apa=None):
     doc = Document()
     doc.add_heading("参考文献", 0)
 
-    for index, paper in enumerate(papers, start=1):
-        text = (
-            f"[{index}] {paper.get('authors', '')} ({paper.get('year', '')}). "
-            f"{paper.get('title', '')}. {paper.get('journal', '')}."
-        )
-        doc.add_paragraph(text)
+    if apa:
+        from docx.shared import Inches
+        for entry in apa.entries():
+            paragraph = doc.add_paragraph(entry)
+            paragraph.paragraph_format.left_indent = Inches(0.5)
+            paragraph.paragraph_format.first_line_indent = Inches(-0.5)
+            paragraph.paragraph_format.line_spacing = 2
+    else:
+        for index, paper in enumerate(papers, start=1):
+            text = (
+                f"[{index}] {paper.get('authors', '')} ({paper.get('year', '')}). "
+                f"{paper.get('title', '')}. {paper.get('journal', '')}."
+            )
+            doc.add_paragraph(text)
 
     buffer = io.BytesIO()
     doc.save(buffer)
@@ -2938,7 +2828,7 @@ def upload_file_to_storage(
 
     supabase.storage.from_(BUCKET_NAME).upload(
         path=storage_path,
-        file=uploaded_file.read(),
+        file=uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read(),
         file_options={"content-type": content_type},
     )
     return storage_path
@@ -3365,6 +3255,8 @@ def update_paper_details(
     *,
     expected_version=None,
     source="編集",
+    files=None,
+    collections=None,
 ):
     metadata_edits = normalize_paper_metadata_edit(title, authors, journal, year)
     doi_provided = doi is not None
@@ -3377,7 +3269,13 @@ def update_paper_details(
     url = normalize_optional_db_value(url) if url_provided else None
 
     if item_id:
-        item = read_item(supabase, user_id, item_id, expected_version=expected_version)
+        try:
+            item = read_item(supabase, user_id, item_id, expected_version=expected_version)
+        except Exception:
+            if files:
+                from library_files import discard_staged
+                discard_staged(supabase, user_id, files)
+            raise
         extra = {**(item.get("extra") or {}), "legacy_status": status}
         fields = {"abstract_note": notes, "extra": extra}
         for field, value in metadata_edits.items():
@@ -3395,111 +3293,26 @@ def update_paper_details(
         author_rows = None
         if "authors" in metadata_edits:
             author_rows = author_rows_for_input(authors)
-        write_item(supabase, item, fields, authors=author_rows, source=source)
+        write_item(supabase, item, fields, authors=author_rows, source=source,
+                   files=files, collections=collections)
         return
 
     fields = {"status": status, "notes": notes}
+    for kind, change in (files or {}).items():
+        fields[kind + "_path"] = change["path"]
     fields.update(metadata_edits)
     if doi_provided:
         fields["doi"] = doi
     if url_provided:
         fields["url"] = url
 
-    (
-        supabase.table("papers")
-        .update(fields)
-        .eq("id", paper_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
-
-
-def replace_item_attachment(supabase, user_id, item_id, kind, storage_path):
-    if not item_id or storage_path is None:
-        return
-
-    ensure_user_owns_item(supabase, user_id, item_id)
-
-    if not is_storage_path(storage_path):
-        (
-            supabase.table("attachments")
-            .delete()
-            .eq("item_id", item_id)
-            .eq("user_id", user_id)
-            .eq("kind", kind)
-            .execute()
-        )
-        return
-
-    existing = (
-        supabase.table("attachments")
-        .select("id")
-        .eq("item_id", item_id)
-        .eq("user_id", user_id)
-        .eq("kind", kind)
-        .limit(1)
-        .execute()
-    )
-    if existing.data:
-        (
-            supabase.table("attachments")
-            .update({"storage_path": storage_path})
-            .eq("id", existing.data[0]["id"])
-            .eq("user_id", user_id)
-            .execute()
-        )
-    else:
-        (
-            supabase.table("attachments")
-            .insert(
-                {
-                    "item_id": item_id,
-                    "user_id": user_id,
-                    "kind": kind,
-                    "storage_path": storage_path,
-                }
-            )
-            .execute()
-        )
-
-
-def update_paper_files(
-    supabase,
-    user_id,
-    paper_id,
-    pdf_path=None,
-    supporting_path=None,
-    item_id=None,
-):
-    if item_id:
-        if pdf_path is not None:
-            replace_item_attachment(supabase, user_id, item_id, "pdf", pdf_path)
-        if supporting_path is not None:
-            replace_item_attachment(
-                supabase,
-                user_id,
-                item_id,
-                "supporting",
-                supporting_path,
-            )
-        return
-
-    fields = {}
-    if pdf_path is not None:
-        fields["pdf_path"] = pdf_path
-    if supporting_path is not None:
-        fields["supporting_path"] = supporting_path
-
-    if not fields:
-        return
-
-    (
-        supabase.table("papers")
-        .update(fields)
-        .eq("id", paper_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
+    query = supabase.table("papers").update(fields).eq("id", paper_id).eq("user_id", user_id)
+    for kind, change in (files or {}).items():
+        column = kind + "_path"
+        query = query.eq(column, change["previous"]) if change["previous"] else query.is_(column, "null")
+    result = query.execute()
+    if files and not result.data:
+        raise LibraryConflict("添付ファイルの保存を確認できません。再読み込みしてください。")
 
 
 class CitedPaperError(ValueError):

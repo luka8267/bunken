@@ -11,7 +11,7 @@ import uuid
 import zipfile
 import html
 from html.parser import HTMLParser
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import requests
@@ -72,7 +72,9 @@ from library_import import (  # noqa: E402
     clear_import_preview, doi_rows, import_state, keep_preview_edits, lookup_doi, lookup_rows, pdf_rows,
 )
 from library_collections import CollectionTree, load_memberships, scoped_papers, visible_counts  # noqa: E402
-from library_protection import LibraryConflict, read_item  # noqa: E402
+from library_protection import LibraryConflict, read_item
+from import_batch import apply_rows, batch_key
+from library_files import stage_files  # noqa: E402
 from library_protection_ui import render_history, render_trash  # noqa: E402
 from library_quality import (  # noqa: E402
     apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
@@ -95,7 +97,6 @@ from paper_utils import (  # noqa: E402
     delete_collection,
     delete_paper,
     delete_pdf_annotation,
-    delete_pdf_from_storage,
     delete_user_document,
     fetch_pdf_annotations,
     fetch_document_citations,
@@ -135,9 +136,7 @@ from paper_utils import (  # noqa: E402
     update_collection,
     update_pdf_annotation,
     update_paper_details,
-    update_paper_files,
     upload_pdf_to_storage,
-    upload_supporting_file_to_storage,
 )
 
 PDF_DRAWING_COMPONENT_DIR = os.path.join(
@@ -149,7 +148,7 @@ pdf_drawing_canvas = components.declare_component(
     path=PDF_DRAWING_COMPONENT_DIR,
 )
 
-DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.IGNORECASE)
+
 SUPPORTING_FILE_TYPES = [
     "pdf",
     "zip",
@@ -1079,7 +1078,7 @@ def clear_library_caches(*, keep_pages=False):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def build_chrome_extension_zip(package_version="0.3.0"):
+def build_chrome_extension_zip(package_version="0.3.1"):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for file_name in CHROME_EXTENSION_FILES:
@@ -1756,26 +1755,22 @@ def render_paper_edit_form(
             if value != current:
                 metadata_changes[field] = "" if field == "year" and value is None else value
         try:
-            new_pdf_path = (
-                upload_pdf_to_storage(supabase, new_pdf_file, user_id)
-                if new_pdf_file
-                else None
-            )
-            new_supporting_path = (
-                upload_supporting_file_to_storage(
-                    supabase,
-                    new_supporting_file,
-                    user_id,
-                )
-                if new_supporting_file
-                else None
-            )
+            changes = {}
+            if new_pdf_file or new_supporting_file:
+                if item_id:
+                    read_item(supabase, user_id, item_id, expected_version=row_dict.get("updated_at"))
+                changes = stage_files(supabase, user_id, row_dict, new_pdf_file, new_supporting_file)
+            collection_changes = None
+            if collections:
+                selected = [collection_id_by_label[label] for label in selected_collection_labels]
+                if set(current_collection_ids) != set(selected):
+                    collection_changes = selected
             normalized_edit_url = normalize_url(edit_url) or ""
             current_url = normalize_url(row_dict.get("url")) or ""
             normalized_edit_doi = normalize_doi(edit_doi)
             current_doi = normalize_doi(row_dict.get("doi"))
             if (
-                metadata_changes
+                metadata_changes or changes or (item_id and collection_changes is not None)
                 or edit_status != (row_dict.get("status") or "")
                 or edit_notes != (row_dict.get("notes") or "")
                 or normalized_edit_url != current_url
@@ -1799,37 +1794,10 @@ def render_paper_edit_form(
                     pages=edit_pages,
                     publisher=edit_publisher,
                     expected_version=row_dict.get("updated_at"),
-                    **metadata_changes,
+                    files=changes, collections=collection_changes, **metadata_changes,
                 )
-            if new_pdf_path or new_supporting_path:
-                update_paper_files(
-                    supabase,
-                    user_id,
-                    row_dict["id"],
-                    pdf_path=new_pdf_path,
-                    supporting_path=new_supporting_path,
-                    item_id=item_id,
-                )
-            if collections and set(current_collection_ids) != {
-                collection_id_by_label[label] for label in selected_collection_labels
-            }:
-                set_paper_collections(
-                    supabase,
-                    row_dict["id"],
-                    [
-                        collection_id_by_label[label]
-                        for label in selected_collection_labels
-                    ],
-                    item_id=item_id,
-                )
-            if new_pdf_path and isinstance(pdf_path, str) and pdf_path.strip():
-                delete_pdf_from_storage(supabase, pdf_path)
-            if (
-                new_supporting_path
-                and isinstance(supporting_path, str)
-                and supporting_path.strip()
-            ):
-                delete_pdf_from_storage(supabase, supporting_path)
+            if not item_id and collection_changes is not None:
+                set_paper_collections(supabase, row_dict["id"], collection_changes)
             clear_library_caches()
             st.session_state["post_action_success"] = "文献情報を保存しました。"
             st.rerun()
@@ -2549,10 +2517,8 @@ def fetch_public_url(url):
 
 
 def extract_doi(text):
-    match = DOI_RE.search(unquote(text or ""))
-    if not match:
-        return ""
-    return match.group(0).rstrip(").,;]")
+    return paper_utils_module.extract_doi_from_text(text)
+
 
 
 def crossref_message_to_metadata(data):
@@ -2874,6 +2840,9 @@ def update_existing_paper_from_import(existing_record, candidate, user_id, pdf_f
     normalized = normalize_import_candidate(candidate)
     item_id = clean_optional_id(existing_record.get("item_id"))
     authors = normalized["authors"]
+    files = {}
+    if pdf_file and not has_attachment_path(existing_record.get("pdf_path")):
+        files = stage_files(supabase, user_id, existing_record, pdf_file)
     update_paper_details(
         supabase, user_id, existing_record["id"],
         existing_record.get("status") or "未読",
@@ -2888,18 +2857,8 @@ def update_existing_paper_from_import(existing_record, candidate, user_id, pdf_f
         doi=normalized["doi"] or normalize_doi(existing_record.get("doi")) or None,
         volume=normalized["volume"] or None, issue=normalized["issue"] or None,
         pages=normalized["pages"] or None, publisher=normalized["publisher"] or None,
-        expected_version=existing_record.get("updated_at"), source="インポート",
+        expected_version=existing_record.get("updated_at"), source="インポート", files=files,
     )
-    if pdf_file and not has_attachment_path(existing_record.get("pdf_path")):
-        pdf_path = upload_pdf_to_storage(supabase, pdf_file, user_id)
-        update_paper_files(
-            supabase,
-            user_id,
-            existing_record["id"],
-            pdf_path=pdf_path,
-            supporting_path=None,
-            item_id=item_id,
-        )
 
 
 def import_widget_key(name):
@@ -2911,6 +2870,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
     normalized_candidates = [normalize_import_candidate(candidate) for candidate in candidates]
     lookup_state = import_state(get_current_user_id()) if key_prefix in ("import_doi", "import_pdf") else None
     if not normalized_candidates:
+        import_state(get_current_user_id()).get("failures", {}).pop(key_prefix, None)
         if lookup_state:
             lookup_state["editors"].pop(key_prefix, None)
         st.write("インポート候補はありません。")
@@ -2990,7 +2950,22 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         "インポート時に追加するタグ（任意・カンマ区切り）",
         key=import_widget_key(f"{key_prefix}_tags"),
     )
-    if st.button("選択内容でインポート", key=import_widget_key(f"{key_prefix}_apply")):
+    owner = get_current_user_id()
+    batches = import_state(owner).setdefault("failures", {})
+    identity = batch_key(key_prefix, candidates)
+    previous_key, failures = batches.get(key_prefix, (None, {}))
+    retry = None
+    if previous_key != identity:
+        batches.pop(key_prefix, None)
+    if previous_key == identity and failures:
+        st.warning("保存できなかった行があります。登録状況を確認してから再試行してください。")
+        st.dataframe([{"番号": i + 1, "タイトル": preview_rows[i]["タイトル"], "確認事項": reason}
+                      for i, reason in failures.items()], hide_index=True, width="stretch")
+        selected = st.multiselect("再試行する行番号", [i + 1 for i in failures],
+                                  default=[i + 1 for i in failures], key=f"{key_prefix}_retry_rows_{identity}")
+        if st.button("選んだ失敗行だけ再試行", key=f"{key_prefix}_retry_save", disabled=not selected):
+            retry = {i - 1 for i in selected if i - 1 in failures}
+    if st.button("選択内容でインポート", key=import_widget_key(f"{key_prefix}_apply")) or retry is not None:
         user_id = get_current_user_id()
         try:
             current_records = fetch_user_papers(supabase, user_id).data or []
@@ -3001,78 +2976,18 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
             logger.warning("Failed to recheck library and trash before import")
             st.error("ライブラリ・ゴミ箱との重複を確認できません。再読み込みしてからお試しください。")
             return
-        trash_matches = 0
-        partial_rows = []
-        imported_count = 0
-        skipped_count = 0
-        updated_count = 0
-        failed_count = 0
-        existing_by_id = {str(record.get("id")): record for record in existing_records}
-        edited_records = edited_rows.to_dict(orient="records")
-        current_by_id = {str(row.get("id")): row for row in current_records}
-        seen_records = list(current_records)
-        for index, row in enumerate(edited_records):
-            action = row.get("重複時の処理") or "追加"
-            duplicate = duplicate_details[index]
-            if row.get("取得状況") and row.get("取得状況") != "OK" and not row.get("タイトル"):
-                failed_count += 1
-                continue
-            if action == "スキップ":
-                skipped_count += 1
-                continue
-            candidate = {
-                "title": row.get("タイトル") or "",
-                "authors": row.get("著者") or "",
-                "journal": row.get("雑誌") or "",
-                "year": row.get("年") or 0,
-                "doi": row.get("DOI") or "",
-                "url": row.get("URL") or "",
-                "volume": row.get("巻") or "",
-                "issue": row.get("号") or "",
-                "pages": row.get("ページ") or "",
-                "publisher": row.get("出版社") or "",
-            }
-            if not candidate["title"] and not candidate["doi"]:
-                skipped_count += 1
-                continue
-            original = normalized_candidates[index]
-            if candidate["authors"] == original["authors"]:
-                candidate["import_author_names"] = original.get("import_author_names")
-            pdf_file = pdf_files[index] if pdf_files and index < len(pdf_files) else None
-            current_match = find_import_duplicate_details(candidate, seen_records)
-            if not current_match and find_import_duplicate_details(candidate, trashed):
-                skipped_count += 1
-                trash_matches += 1
-                continue
-            if action == "既存を更新":
-                target_id = duplicate.get("existing_id")
-                existing = current_by_id.get(target_id)
-                if (not target_id or not existing or current_match.get("existing_id") != target_id
-                        or existing != existing_by_id.get(target_id)):
-                    failed_count += 1
-                    continue
-                try:
-                    update_existing_paper_from_import(existing, candidate, user_id, pdf_file=pdf_file)
-                except Exception as error:
-                    logger.warning("Could not confirm import update: %s", type(error).__name__)
-                    failed_count += 1
-                    continue
-                updated_count += 1
-            else:
-                if current_match and action != "別文献として追加":
-                    skipped_count += 1
-                    continue
-                try:
-                    create_imported_paper(candidate, user_id, tags_text=import_tags, pdf_file=pdf_file)
-                except paper_utils_module.PartialPaperCreation as error:
-                    logger.exception("Incomplete related data for imported item")
-                    partial_rows.append(f"{index + 1}行目（{'・'.join(error.failed_fields)}）")
-                except Exception:
-                    logger.exception("Could not confirm imported item")
-                    failed_count += 1
-                    continue
-                imported_count += 1
-            seen_records.append(candidate)
+        result = apply_rows(
+            user_id=user_id, rows=edited_rows.to_dict(orient="records"), originals=normalized_candidates,
+            duplicates=duplicate_details, before=existing_records, current=current_records, trashed=trashed,
+            tags=import_tags, files=pdf_files, retry=retry, match=find_import_duplicate_details,
+            update=update_existing_paper_from_import, create=create_imported_paper,
+        )
+        if retry is not None:
+            result.failed.update({i: reason for i, reason in failures.items() if i not in retry})
+        batches[key_prefix] = (identity, result.failed)
+        imported_count, updated_count = result.imported, result.updated
+        skipped_count, failed_count = result.skipped, len(result.failed)
+        partial_rows, trash_matches = result.partial, result.trash
         clear_library_caches()
         warnings = []
         if trash_matches:
@@ -3088,7 +3003,7 @@ def render_import_candidates(candidates, existing_records, key_prefix, pdf_files
         if warnings:
             st.session_state["post_action_warning"] = " ".join(warnings)
         # Leave other tabs, unused pasted text and any unfinished batch intact.
-        if source_key and not (skipped_count or failed_count or partial_rows) and (imported_count or updated_count):
+        if retry is None and source_key and not (skipped_count or failed_count or partial_rows) and (imported_count or updated_count):
             revisions = st.session_state.setdefault("import_revisions", {})
             for name in (source_key, f"{key_prefix}_tags", f"{key_prefix}_editor", f"{key_prefix}_apply"):
                 revisions[name] = revisions.get(name, 0) + 1
@@ -3290,6 +3205,9 @@ requested_item = paper_utils_module.normalize_uuid_text(get_query_param("item"))
 if requested_item:
     fetch_list_records_cached.clear()
     del st.query_params["item"]
+    requested_page = get_query_param("pdf_page") or ""
+    if "pdf_page" in st.query_params:
+        del st.query_params["pdf_page"]
     st.session_state["active_menu"] = "詳細"
     st.session_state["detail_keyword"] = ""
     st.session_state["detail_status_filter"] = ""
@@ -4337,6 +4255,11 @@ elif menu == "詳細":
         if not match:
             st.warning("指定の文献が見つかりません。ログイン中のアカウントをご確認ください。")
             st.stop()
+        if re.fullmatch(r"[1-9][0-9]{0,4}", requested_page):
+            if has_attachment_path(match.get("pdf_path")):
+                open_library_pdf(match["id"], int(requested_page))
+            else:
+                st.info("PDFが未添付のため文献詳細を表示しています。")
         st.session_state["detail_selected_paper_id"] = str(match["id"])
 
     if not papers:
