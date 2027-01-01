@@ -1,0 +1,18 @@
+{
+  "python-3.14.11-embed-amd64.zip": {
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+    "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+  },
+  "cffi-2.1.1-cp314-cp314-win_amd64.whl": {
+    "pypi": "https://pypi.org/pypi/cffi/2.1.1/json",
+    "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48"
+  },
+  "cryptography-50.0.2-cp311-abi3-win_amd64.whl": {
+    "pypi": "https://pypi.org/pypi/cryptography/50.0.2/json",
+    "sha256": "7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c"
+  },
+  "pycparser-3.12-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/pycparser/3.12/json",
+    "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+  }
+}

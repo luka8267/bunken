@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "lib": [
+      "deno.ns",
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ]
+  },
+  "fmt": {
+    "lineWidth": 105
+  },
+  "imports": {
+    "postgres": "npm:postgres@3.4.12"
+  }
+}

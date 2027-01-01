@@ -1,0 +1,16 @@
+{
+  "version": "5",
+  "specifiers": {
+    "npm:postgres@3.4.12": "3.4.12"
+  },
+  "npm": {
+    "postgres@3.4.12": {
+      "integrity": "sha512-IQukvvSRey4Lj1HgjK5cdqxMDdt+gmsWGTWudJn0wQc4C/RmokZZ0WouVlwbYCpXQadAPD1S16XTqWCGuDGWRg=="
+    }
+  },
+  "workspace": {
+    "dependencies": [
+      "npm:postgres@3.4.12"
+    ]
+  }
+}

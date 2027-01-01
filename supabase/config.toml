@@ -1,0 +1,6 @@
+[functions.bunken-admin-backup]
+enabled = true
+# This function checks a dedicated 256-bit bearer credential before opening any connection.
+# End-user JWTs, the anonymous key and app sessions must never grant access.
+verify_jwt = false
+entrypoint = "./functions/bunken-admin-backup/index.ts"

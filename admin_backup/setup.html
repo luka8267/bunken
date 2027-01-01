@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'sha256-__SCRIPT_HASH__'; form-action 'none'">
+<title>bunken　管理者用バックアップの設定</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.86 "Yu Gothic UI",Meiryo,"Noto Sans CJK JP",sans-serif;color:#19343a;background:#f8faf9}
+body{margin:0}
+header{background:#093c40;color:white}header div,main{width:min(96%,1000px);margin:auto}
+header div{display:flex;align-items:center;justify-content:space-between;padding:16px 18px}
+header b{font:600 1.8rem Georgia,serif}header span{font-size:.88rem;color:#d7f0ec}
+main{display:grid;grid-template-columns:180px minmax(0,1fr);gap:48px;padding:44px 16px 90px}
+nav{display:grid;position:sticky;top:24px;align-self:start;gap:9px;font-size:.92rem}
+nav a{text-decoration:none}a{color:#006454;text-underline-offset:4px}a:hover{text-decoration:underline}
+nav small,.eyebrow{color:#47685e;font-weight:bold;letter-spacing:.08em;font-size:.85rem}
+h1,h2,h3{line-height:1.45;color:#0a4144}h1{font-size:clamp(1.6rem,3vw,2.15rem);margin:8px 0 16px}
+h2{margin:0 0 .8em;font-size:1.34rem}h3{font-size:1.05rem;margin:25px 0 0}
+section{margin-top:35px;padding-top:26px;border-top:1px solid #cbded8;scroll-margin-top:14px}
+p{margin:.7em 0 1em}ol,ul{margin:.75em 0;padding-left:1.45em}
+li{padding-left:.2em;margin:.67em 0}li::marker{color:#037062;font-weight:700}
+aside{background:#e5f2ef;padding:13px 18px;border-left:4px solid #197b68}
+.warn{border-color:#bc7213;background:#fff3df;color:#532f07}
+code,textarea{font-family:Consolas,monospace;overflow-wrap:anywhere}
+code{background:#e1efeb;padding:.1em .3em;color:#054f43;border-radius:.18em}
+button{font:600 .96rem/1.5 inherit;font-family:inherit;font-size:.98rem;font-weight:600;border-radius:6px;border:none;cursor:pointer;background:#0b6758;color:white;padding:.72em 1.2em}
+button:focus-visible,a:focus-visible{outline:3px solid #cc8506;outline-offset:3px}
+button:hover{background:#085047}details{margin-top:1rem}summary{cursor:pointer;color:#165e56}
+textarea{width:100%;height:210px;font-size:.8rem;background:#fff;border:1px solid #a4bcb3;border-radius:4px}
+.status{font-size:.92rem;color:#075348;margin-left:.8em}small{color:#445c5b}strong{color:#093f3d}
+@media(max-width:720px){main{display:block;padding:20px 9px 55px}nav{position:static;display:flex;gap:.4rem 1rem;flex-wrap:wrap;margin-bottom:26px}nav small{display:none}header div{padding:12px 10px}header span{font-size:.8rem}aside{padding:10px 12px}.status{display:block;margin:6px 0}h2{font-size:1.23rem}}
+@media print{nav,header,button,details{display:none}main{display:block}h2{break-after:avoid}li,aside{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div><b>bunken</b><span>管理者専用　｜　全ユーザー</span></div></header>
+<main>
+<nav aria-label="このページの内容">
+<small>初期設定</small>
+<a href="#key">1　復元鍵の保管</a>
+<a href="#code">2　コードの設定</a>
+<a href="#access">3　接続とテスト</a>
+<a href="#clock">4　毎日の実行</a>
+<a href="#check">運用と復元</a>
+</nav>
+<article>
+<div class="eyebrow">Supabase　→　Google ドライブ</div>
+<h1>全員分のバックアップを始める</h1>
+<p>管理者だけが行う設定です。Google のクラウド上で毎日実行するため、個々の利用者の登録もPCの起動も不要です。専用フォルダを所有するGoogleアカウントと、対象のSupabaseプロジェクトの管理者権限を用意してください。</p>
+<aside><strong>開始の目印</strong>　手動テストの完了後に、Google Apps Script の「トリガー」に <code>backupDaily</code> が1件表示されていることを確認してください。初回保存だけでは毎日の実行は始まりません。</aside>
+<section id="key"><h2>1　復元鍵を別の場所に保管する</h2>
+<p><a href="__DASHBOARD__" target="_blank" rel="noopener noreferrer">Supabaseの対象プロジェクト</a>で「Vault」を開きます。見つからないときはダッシュボード内の検索で「Vault」を探してください。</p>
+<ol><li><code>bunken_admin_recovery_v1</code> の値を表示し、パスワード管理ツールや暗号化したUSBメモリに保存します。64文字すべてを保管してください。</li>
+<li>保存できたことを確認します。これは復元専用です。DriveやApps Scriptには入れません。</li></ol>
+<aside class="warn">プロジェクトが失われても復元できるように、鍵は必ずSupabaseの外で、バックアップ先とも別の場所に保管します。鍵や認証情報をチャットに貼らないでください。</aside>
+</section>
+<section id="code"><h2>2　Google Apps Script を用意する</h2>
+<ol>
+<li><a href="https://script.google.com/home" target="_blank" rel="noopener noreferrer">Google Apps Script</a> で「新しいプロジェクト」を選び、名前を「bunken 管理者バックアップ」にします。スクリプトは非共有のまま使います。</li>
+<li>最初に表示されるコードをすべて消し、下のボタンでコピーしたコードを貼り付けて保存します。接続先とフォルダは設定済みです。ウェブアプリとしてのデプロイは不要です。</li>
+</ol>
+<button type="button" id="copy">設定済みコードをコピー</button><span id="result" class="status" role="status"></span>
+<details id="details"><summary>コードを確認する・手動でコピーする</summary>
+<textarea aria-label="管理者専用コード" id="source" readonly spellcheck="false">__CODE__</textarea></details>
+<ol start="3"><li>エディタの左側で「サービス」の横の「＋」をクリックし、「Drive API」のバージョン <code>v3</code> を追加します。識別子は <code>Drive</code> のままにします。</li>
+<li>左側の歯車「プロジェクトの設定」でタイムゾーンを「東京」（GMT+09:00）にします。</li></ol>
+</section>
+<section id="access"><h2>3　転送用の鍵を設定し、一度実行する</h2>
+<ol>
+<li>SupabaseのVaultに戻り、今度は <code>bunken_admin_transfer_v1</code> の値をコピーします。これは暗号化データの取得用です。</li>
+<li>Apps Script の「プロジェクトの設定」→「スクリプト プロパティ」→「スクリプト プロパティを追加」を選びます。プロパティ名に <code>BUNKEN_TRANSFER</code>、値にコピーした転送用の鍵を貼り付けて保存します。鍵をコード本文には書きません。</li>
+<li>エディタに戻り、画面上部の関数一覧から <code>backupDaily</code> を選んで「実行」します。Googleの承認画面で、保存先を所有するアカウントと権限を確認します。Drive全体の読み書きと外部接続の権限を使うため、プロジェクトの共有は避けてください。</li>
+<li>実行ログに「本日分は保存済み」または「保存と検証が完了」と表示されることを確認します。元データの欠落は、文献に記録された参照先にファイル本体がない件数です。</li>
+</ol>
+</section>
+<section id="clock"><h2>4　毎日実行する時刻を登録する</h2>
+<ol>
+<li>左側の時計アイコン「トリガー」→「トリガーを追加」を開きます。</li>
+<li>実行する関数は <code>backupDaily</code>、デプロイは「Head」、イベントのソースは「時間主導型」、種類は「日付ベースのタイマー」にします。</li>
+<li>毎日の時間帯を選びます。例は日本時間の午前3時〜4時です。エラー通知は「今すぐ通知を受け取る」を選んで保存します。</li>
+<li>トリガーが1件だけあることを確認し、翌日以降は「実行数」画面で結果を確認します。Googleの指定は時間帯で、開始分は一定ではありません。</li>
+</ol></section>
+<section id="check"><h2>運用と復元</h2>
+<p><a href="__ROOT__" target="_blank" rel="noopener noreferrer">管理者専用の保存先</a>の「暗号化データ」には、毎日の一覧 <code>.bks</code> とファイルの暗号化した部分 <code>.bkn</code> が入ります。ファイル名の日時はUTC、日次の判定と復元画面は日本時間です。共有・移動・個別削除は避けてください。</p>
+<ul><li>日次30日分と月次12か月分、直近の欠落なしの世代を残します。複数の世代で同じ暗号化ファイルを共有します。</li>
+<li>「転送用の鍵」が原因なら、プロパティ名とVaultの鍵の種類を確認します。時間制限で停止した場合は再実行で未転送分から続きます。処理の結果は <code>BUNKEN_LAST_RESULT</code> にも記録されます。</li>
+<li>ファイル本体が失われていた参照は、バックアップだけでは復元できません。元のPDFが見つかったら該当の文献に再登録します。</li>
+<li>Windowsでは「暗号化データ」全体と<a href="__RESTORE__" target="_blank" rel="noopener noreferrer">復元用ZIP</a>をローカルの同期対象外に展開します。<code>restore.cmd</code> を開き、日時と復元鍵を指定します。復元先は新規フォルダです。</li></ul>
+<small>アプリ全16テーブル、アカウントの対応情報、保存済みの添付ファイル、同期済みのWord引用情報を保護します。ログイン用のパスワード・セッション、Word原稿、端末内だけの情報は含みません。</small>
+</section>
+</article></main>
+<script>const button=document.getElementById('copy'),box=document.getElementById('source'),message=document.getElementById('result');button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(box.value);message.textContent='コピーしました。Apps Scriptに貼り付けてください。'}catch{document.getElementById('details').open=true;box.focus();box.select();message.textContent='Ctrl + C でコピーしてください。'}})</script>
+</body></html>

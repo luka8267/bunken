@@ -17,3 +17,10 @@ session.json
 cache.key
 rclone.conf
 bunken-restore-*/
+
+# Private administrator backup working area
+supabase/functions/.env
+.admin-backup/
+*.bkn
+*.bks
+*.recovery-key
