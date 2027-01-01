@@ -1,4 +1,5 @@
 import base64
+from collections import Counter
 import hashlib
 import ipaddress
 import io
@@ -78,6 +79,10 @@ from library_files import stage_files  # noqa: E402
 from library_protection_ui import render_history, render_trash  # noqa: E402
 from library_quality import (  # noqa: E402
     apply_normalization, normalization_proposal, render_checked_exports, render_quality_report,
+)
+from library_list import (  # noqa: E402
+    card_page, clear_keyword, library_index, remember_list_view, render_search_keys,
+    reset_list_filters, restore_list_view,
 )
 from library_search import clear_library_search, render_library_search  # noqa: E402
 from research_draft import save_on_exit  # noqa: E402
@@ -271,6 +276,38 @@ def apply_app_shell_styles():
         .st-key-add_actions, .st-key-add_identifiers {
             row-gap: 0.5rem;
         }
+        .stApp .st-key-library_query {
+            flex-wrap: nowrap;
+            align-items: center;
+            gap: .25rem;
+        }
+        .st-key-library_query:has(input:placeholder-shown) .st-key-list_clear_keyword {
+            display: none;
+        }
+        .stApp :is(.st-key-library_hints, .st-key-library_heading) [data-testid="stCaptionContainer"] p {
+            color: var(--bunken-muted);
+            opacity: 1;
+        }
+        .stApp :is(.st-key-library_hints, .st-key-library_heading) [data-testid="stCaptionContainer"] {
+            opacity: 1;
+        }
+        .st-key-pane_navigation > :has(.bunken-jump),
+        .st-key-pane_detail_heading > :has(.bunken-jump) {
+            display: none;
+        }
+        .stApp .st-key-library_hints {
+            margin-block: -.45rem;
+            row-gap: 0;
+        }
+        .st-key-list_active_filters [data-testid="stText"] {
+            overflow-wrap: anywhere;
+        }
+        .st-key-pane_navigation, .st-key-card_navigation {
+            justify-content: center;
+        }
+        .stApp .bunken-jump {
+            display: none;
+        }
         .st-key-add_actions [data-testid="stText"] {
             overflow-wrap: anywhere;
         }
@@ -327,7 +364,8 @@ def apply_app_shell_styles():
         .st-key-list_pane_section [data-baseweb="tab"] p {
             font-size: 0.82rem;
         }
-        .st-key-library_toolbar button[aria-pressed="true"] {
+        .stApp .st-key-library_toolbar button[kind="segmented_controlActive"],
+        .stApp .st-key-library_toolbar button[aria-pressed="true"] {
             color: var(--bunken-accent);
             border-color: var(--bunken-accent);
             background: var(--bunken-accent-soft);
@@ -360,7 +398,8 @@ def apply_app_shell_styles():
         }
         .stApp [class*="st-key-libcard_"] [data-testid="stButton"] > button:is(:hover, :focus-visible) {
             border-color: var(--bunken-accent);
-            outline: 1px solid var(--bunken-accent);
+            outline: 2px solid var(--bunken-accent);
+            outline-offset: -2px;
         }
         .stApp [class*="st-key-list_pane_bulk_select_"] [data-testid="stButton"] > button {
             min-height: 1.7rem;
@@ -489,7 +528,7 @@ def apply_app_shell_styles():
         .stApp .st-key-draft_flush, .stApp .st-key-mobile_switch {
             display: none;
         }
-        .st-key-draft_bar, .st-key-library_heading, .st-key-pane_heading {
+        .st-key-draft_bar, .st-key-library_heading {
             row-gap: 0.25rem;
         }
         .st-key-draft_bar [data-testid="stText"] {
@@ -509,8 +548,48 @@ def apply_app_shell_styles():
             [data-testid="stColumn"]:has(.st-key-list_pane_all_library) {
                 display: none;
             }
-            .stApp .st-key-pane_records {
+            .stApp .st-key-pane_records,
+            .stApp [data-testid="stLayoutWrapper"]:has(> .st-key-pane_records) {
                 max-height: 42svh;
+            }
+            .st-key-pane_navigation > :has(.bunken-jump),
+            .st-key-pane_detail_heading > :has(.bunken-jump) {
+                display: flex;
+            }
+            .stApp .bunken-jump {
+                display: inline-flex;
+                align-items: center;
+                min-height: 2.75rem;
+                color: var(--bunken-accent);
+                font-size: .9rem;
+            }
+            .stApp [id^="bunken-jump-"] {
+                scroll-margin-top: 5rem;
+            }
+            .stApp .st-key-library_filters > :has(> .st-key-library_query) {
+                flex: 1 0 100%;
+                min-width: 0;
+            }
+            .stApp .st-key-pane_detail_heading {
+                gap: .35rem;
+                justify-content: space-between;
+            }
+            .stApp .st-key-library_toolbar > .st-key-list_sort {
+                flex: 1 1 8rem;
+                min-width: 7rem;
+            }
+            .st-key-library_query input {
+                min-height: 2.75rem;
+            }
+            .st-key-library_hints .st-key-library_keys {
+                display: none;
+            }
+            .stApp .st-key-card_navigation {
+                flex-wrap: nowrap;
+                gap: .35rem;
+            }
+            .st-key-card_navigation button {
+                white-space: nowrap;
             }
             .stApp .st-key-mobile_switch {
                 display: flex;
@@ -525,10 +604,6 @@ def apply_app_shell_styles():
                 font-size: 1.15rem;
                 color: var(--bunken-accent);
             }
-            .st-key-library_heading [data-testid="stCaptionContainer"] p,
-            .st-key-pane_heading [data-testid="stCaptionContainer"] p {
-                color: var(--bunken-muted);
-            }
             .st-key-library_heading > :has([data-testid="stCaptionContainer"]) {
                 order: 3;
                 flex-basis: 100%;
@@ -537,10 +612,11 @@ def apply_app_shell_styles():
                 margin-inline-start: auto;
             }
             .st-key-library_toolbar, .st-key-library_filters, .st-key-research_actions,
-            .st-key-word_citation_header, .st-key-pane_heading, .st-key-pane_navigation {
+            .st-key-word_citation_header, .st-key-pane_navigation {
                 gap: 0.4rem;
             }
             .stApp [data-testid="stButton"] > button,
+            .stApp [data-testid="stLinkButton"] > a,
             .stApp [data-testid="stPopoverButton"],
             .stApp [data-testid="stDownloadButton"] > button,
             .stApp [class*="st-key-list_pane_bulk_select_"] [data-testid="stButton"] > button,
@@ -593,6 +669,7 @@ def apply_app_shell_styles():
             .stApp .st-key-list_no_missing_doi {
                 display: none;
             }
+            .stApp .st-key-library_toolbar button[kind^="segmented_control"],
             .stApp .st-key-library_toolbar button[aria-pressed] {
                 min-height: 2.75rem;
             }
@@ -604,9 +681,6 @@ def apply_app_shell_styles():
             }
             .st-key-library_toolbar [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
                 font-size: 1.1rem;
-            }
-            .stApp .st-key-pane_heading {
-                justify-content: space-between;
             }
             .st-key-list_pane_section [data-baseweb="tab-list"] {
                 overflow-x: auto;
@@ -1015,8 +1089,12 @@ def get_citation_usage_map_for_display(user_id, papers):
 
 
 @st.cache_data(ttl=45, scope="session", show_spinner=False)
+def fetch_library_snapshot(user_id):
+    return fetch_user_papers(supabase, user_id).data or [], uuid.uuid4().hex
+
+
 def fetch_list_records_cached(user_id):
-    return fetch_user_papers(supabase, user_id).data or []
+    return fetch_library_snapshot(user_id)[0]
 
 
 @st.cache_data(ttl=60, scope="session", show_spinner=False)
@@ -1029,7 +1107,9 @@ def fetch_memberships_cached(user_id, collection_ids):
     return load_memberships(supabase, collection_ids)
 
 
-@st.cache_data(ttl=45, scope="session", show_spinner=False)
+# Hash each complete sequence of database IDs in one pass. Streamlit's
+# recursive tuple hashing otherwise dominates navigation in large libraries.
+@st.cache_data(ttl=45, scope="session", show_spinner=False, hash_funcs={tuple: json.dumps})
 def fetch_tag_map_cached(user_id, references):
     return get_tag_map_for_papers(supabase, [{"id": key, "item_id": item} for key, item in references])
 
@@ -1056,7 +1136,7 @@ def show_attachment_state(paper, signed_url, supporting_url):
         st.caption("添付: " + " / ".join(labels))
 
 
-@st.cache_data(ttl=45, scope="session", show_spinner=False)
+@st.cache_data(ttl=45, scope="session", show_spinner=False, hash_funcs={tuple: json.dumps})
 def get_citation_usage_map_for_refs_cached(user_id, reference_ids):
     return get_document_citation_usage_map(
         supabase, user_id, [{"id": reference_id} for reference_id in reference_ids],
@@ -1067,7 +1147,8 @@ def clear_library_caches(*, keep_pages=False):
     clear_library_search(keep_pages=keep_pages)
     for key in ("missing_doi_candidates", "doi_metadata_candidates"):
         st.session_state.pop(key, None)
-    fetch_list_records_cached.clear()
+    fetch_library_snapshot.clear()
+    library_index.clear()
     fetch_collections_cached.clear()
     fetch_memberships_cached.clear()
     fetch_tag_map_cached.clear()
@@ -1144,6 +1225,10 @@ def open_list_paper(record_id):
     st.session_state["list_selected_paper_id"] = str(record_id)
 
 
+def jump_to_paper_page(paper_ids):
+    open_list_paper(paper_ids[st.session_state["list_pane_page"]])
+
+
 def change_pane_status(user_id, record, key):
     try:
         paper_utils_module.update_reading_status(supabase, user_id, record, st.session_state[key])
@@ -1154,7 +1239,8 @@ def change_pane_status(user_id, record, key):
     clear_library_caches()
 
 
-def open_library_detail(record_id, *, edit=False):
+def select_library_detail(record_id, *, edit=False):
+    remember_list_view(record_id)
     if st.session_state.get("active_menu") == "研究":
         st.session_state["return_to_research"] = "詳細"
     st.session_state.update({
@@ -1163,10 +1249,15 @@ def open_library_detail(record_id, *, edit=False):
         "detail_collection_filter": "すべて", "detail_section": "編集" if edit else "概要",
         "requested_detail": str(record_id),
     })
+
+
+def open_library_detail(record_id, *, edit=False):
+    select_library_detail(record_id, edit=edit)
     st.rerun()
 
 
 def open_library_pdf(record_id, page_number):
+    remember_list_view(record_id)
     if st.session_state.get("active_menu") == "研究":
         st.session_state["return_to_research"] = "PDF読書"
     st.session_state.update({
@@ -3203,7 +3294,7 @@ MENU_OPTIONS = [
 ]
 requested_item = paper_utils_module.normalize_uuid_text(get_query_param("item"))
 if requested_item:
-    fetch_list_records_cached.clear()
+    fetch_library_snapshot.clear()
     del st.query_params["item"]
     requested_page = get_query_param("pdf_page") or ""
     if "pdf_page" in st.query_params:
@@ -3217,6 +3308,7 @@ if requested_item:
 if st.session_state.get("active_menu") not in MENU_OPTIONS:
     st.session_state["active_menu"] = "追加"
 menu = st.session_state["active_menu"]
+restore_list_view(menu)
 for menu_key in ("sidebar_view", "mobile_view"):
     if st.session_state.get(menu_key) != menu:
         st.session_state[menu_key] = menu
@@ -3284,7 +3376,8 @@ elif menu == "追加":
 
 elif menu == "検索":
     user_id = get_current_user_id()
-    keyword = st.text_input("キーワード").strip()
+    keyword = st.text_input("キーワード", placeholder="例　鈴木 2024　または DOI のURL",
+                            help="空白で区切るとすべての語を含む文献を検索します。").strip()
     col1, col2 = st.columns(2)
     with col1:
         year_from = st.number_input("開始年", min_value=0, value=0, step=1)
@@ -3334,7 +3427,8 @@ elif menu == "検索":
 
 elif menu == "一覧":
     user_id = get_current_user_id()
-    all_records = fetch_list_records_cached(user_id)
+    all_records, revision = fetch_library_snapshot(user_id)
+    index = library_index(user_id, revision, all_records, has_missing_publication_metadata)
     tree, memberships = library_folders(user_id)
     collections = [tree.rows[k] for k in tree.paths]
     collection_label_by_id = tree.paths
@@ -3346,13 +3440,19 @@ elif menu == "一覧":
             clear_library_caches()
             st.rerun()
 
-    with st.container(horizontal=True, vertical_alignment="center", key="library_filters"):
-        keyword = st.text_input(
-            "タイトル・著者・DOI・メモで絞り込み", key="list_keyword",
-            placeholder="タイトル・著者・DOI・メモ", icon=":material/search:", label_visibility="collapsed",
-        ).strip()
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key="library_filters"):
+        with st.container(horizontal=True, vertical_alignment="center", gap=None, key="library_query"):
+            keyword = st.text_input(
+                "タイトル・著者・雑誌・年・DOI・メモで検索", key="list_keyword",
+                placeholder="著者・年・タイトル・DOI・メモ", icon=":material/search:", label_visibility="collapsed",
+            ).strip()
+            st.button("", icon=":material/close:", help="検索語を消去", key="list_clear_keyword",
+                      on_click=clear_keyword)
         filters = st.popover("絞り込み", icon=":material/tune:")
         show_search = st.toggle("全文検索", key="library_search_panel")
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", key="library_hints"):
+        st.caption("空白で複数語を検索　例  鈴木 2024", width="content")
+        render_search_keys()
     with filters:
         filter_col1, filter_col2 = st.columns(2)
         with filter_col1:
@@ -3386,14 +3486,10 @@ elif menu == "一覧":
         scoped_tag_map = fetch_tag_map_cached(
             user_id, tuple((row["id"], row.get("item_id")) for row in all_records)
         )
-        tag_options = sorted(
-            {
-                tag
-                for record in scoped_records
-                for tag in get_paper_tag_list(scoped_tag_map, record)
-            },
-            key=str.casefold,
+        tag_counts = Counter(
+            tag for record in scoped_records for tag in get_paper_tag_list(scoped_tag_map, record)
         )
+        tag_options = sorted(tag_counts, key=str.casefold)
         selected_tag = st.selectbox(
             "タグ",
             ["すべて"] + tag_options,
@@ -3403,6 +3499,7 @@ elif menu == "一覧":
     filtered_records = filter_papers(
         scoped_records,
         keyword=keyword,
+        search_index=index.text,
         status=status_filter,
         attachment_filter=attachment_filter,
     )
@@ -3413,31 +3510,14 @@ elif menu == "一覧":
             if selected_tag in get_paper_tag_list(scoped_tag_map, record)
         ]
     if smart_filter == "DOIなし":
-        filtered_records = [
-            record for record in filtered_records if not normalize_doi(record.get("doi"))
-        ]
-    elif smart_filter == "PDFなし":
-        filtered_records = [
-            record for record in filtered_records if not has_attachment_path(record.get("pdf_path"))
-        ]
-    elif smart_filter == "PDFあり":
-        filtered_records = [
-            record for record in filtered_records if has_attachment_path(record.get("pdf_path"))
-        ]
-    elif smart_filter == "未読":
-        filtered_records = [
-            record for record in filtered_records if (record.get("status") or "") == "未読"
-        ]
-    elif smart_filter == "引用予定":
-        filtered_records = [
-            record for record in filtered_records if (record.get("status") or "") == "引用予定"
-        ]
+        filtered_records = [row for row in filtered_records if row["id"] in index.missing_doi]
+    elif smart_filter in ("PDFなし", "PDFあり"):
+        want_pdf = smart_filter == "PDFあり"
+        filtered_records = [row for row in filtered_records if (row["id"] in index.with_pdf) == want_pdf]
+    elif smart_filter in ("未読", "引用予定"):
+        filtered_records = [row for row in filtered_records if row.get("status") == smart_filter]
     elif smart_filter == "メタデータ不足":
-        filtered_records = [
-            record
-            for record in filtered_records
-            if normalize_doi(record.get("doi")) and has_missing_publication_metadata(record)
-        ]
+        filtered_records = [row for row in filtered_records if row["id"] in index.incomplete]
     if show_search:
         with st.container():
             render_library_search(
@@ -3449,17 +3529,23 @@ elif menu == "一覧":
         if value and value != "すべて"
     ]
     if active_filters:
-        st.caption("絞り込み: " + " ・ ".join(active_filters))
-    df = pd.DataFrame(filtered_records)
-    missing_dois = sum(1 for record in filtered_records if not normalize_doi(record.get("doi")))
-    missing_pdfs = sum(1 for record in filtered_records if not has_attachment_path(record.get("pdf_path")))
+        with st.container(horizontal=True, vertical_alignment="center", gap="small", key="list_active_filters"):
+            st.text(" ・ ".join(active_filters), width="content")
+            st.button("すべて解除", key="list_reset_filters", icon=":material/filter_alt_off:",
+                      help="検索語と絞り込み条件を解除", on_click=reset_list_filters)
+    # Only sort the display keys. Pandas may coerce missing IDs/URLs in the
+    # other columns to NaN, which is truthy and collides across legacy controls.
+    df = pd.DataFrame(filtered_records, columns=["id", "display_order", "year", "title", "status"])
+    missing_dois = sum(record["id"] in index.missing_doi for record in filtered_records)
+    missing_pdfs = sum(record["id"] not in index.with_pdf for record in filtered_records)
     library_summary.caption(
-        f"表示 {len(filtered_records)} / {len(all_records)} 件　・　DOIなし {missing_dois}件　・　PDFなし {missing_pdfs}件"
+        f"{len(filtered_records)} / {len(all_records)} 件　DOIなし {missing_dois}　PDFなし {missing_pdfs}"
     )
     toolbar = st.container(horizontal=True, vertical_alignment="center", gap="small", key="library_toolbar")
     with toolbar:
+        st.session_state.setdefault("list_view_mode", "3ペイン")
         list_view_mode = st.segmented_control(
-            "表示形式", ["カード", "3ペイン"], default="3ペイン",
+            "表示形式", ["カード", "3ペイン"],
             key="list_view_mode", label_visibility="collapsed", required=True,
         )
         sort_option = st.selectbox(
@@ -3471,52 +3557,55 @@ elif menu == "一覧":
         sort_option = "追加順"
     df = sort_papers_dataframe(df, sort_option, added_oldest_first=added_oldest_first)
 
+    if not filtered_records:
+        st.session_state["list_bulk_selection"] = []
     if not all_records:
         st.write("データがありません")
     elif df.empty:
-        st.write("絞り込み条件に一致する文献はありません。")
+        st.info("該当する文献はありません。検索語を減らすか、絞り込み条件を解除してください。")
     else:
-        records = df.to_dict(orient="records")
+        original_by_id = {row["id"]: row for row in filtered_records}
+        records = [
+            dict(original_by_id[key], ref_no=number)
+            for number, key in enumerate(df["id"], start=1)
+        ]
         tag_map = scoped_tag_map
 
-        citation_usage_map = {}
-        if list_view_mode != "3ペイン":
-            citation_usage_map = get_citation_usage_map_for_display(user_id, records)
-        missing_doi_records = [
-            record for record in records if not normalize_doi(record.get("doi"))
-        ]
+        missing_doi_records = [record for record in records if record["id"] in index.missing_doi]
         doi_metadata_records = [
-            record
-            for record in records
-            if normalize_doi(record.get("doi"))
-            and clean_optional_id(record.get("item_id"))
-            and has_missing_publication_metadata(record)
+            record for record in records
+            if record["id"] in index.incomplete and clean_optional_id(record.get("item_id"))
         ]
-        with toolbar:
+        tools_panel = st.expander("一括操作・出力・書誌補完", key="list_tools", on_change="rerun")
+        with tools_panel.container(horizontal=True, vertical_alignment="center", gap="small"):
             export_panel = st.popover("エクスポート", key="list_export", on_change="rerun", icon=":material/download:")
             doi_popover = st.popover(
                 f"DOI取得 ({len(missing_doi_records)})",
                 key="list_missing_doi" if missing_doi_records else "list_no_missing_doi",
             )
-            metadata_popover = st.popover(f"メタデータ補完 ({len(doi_metadata_records)})")
+            metadata_popover = st.popover(
+                f"メタデータ補完 ({len(doi_metadata_records)})", key="list_metadata", on_change="rerun",
+            )
         if export_panel.open:
             with export_panel:
                 render_checked_exports(records, key_prefix=f"{user_id}_list")
         bulk_options = {str(record["id"]): record for record in records}
-        bulk_label_by_id = {
-            record_id: f"[{record.get('ref_no')}] {record.get('title') or '無題'} ({record.get('year') or '-'})"
-            for record_id, record in bulk_options.items()
-        }
+        # Retain the filtered selection when the picker is unmounted. Thousands
+        # of formatted titles need not be sent to a closed expander on each key.
         previous_ids = st.session_state.get("list_bulk_selection", [])
-        if any(record_id not in bulk_options for record_id in previous_ids):
-            st.session_state["list_bulk_selection"] = [i for i in previous_ids if i in bulk_options]
-        with st.expander("一括操作"):
-            selected_bulk_ids = st.multiselect(
-                "対象文献",
-                list(bulk_options.keys()),
-                format_func=bulk_label_by_id.get,
-                key="list_bulk_selection",
-            )
+        selected_bulk_ids = [key for key in previous_ids if key in bulk_options]
+        if not tools_panel.open or selected_bulk_ids != previous_ids:
+            st.session_state["list_bulk_selection"] = selected_bulk_ids
+        with tools_panel:
+            if tools_panel.open:
+                bulk_label_by_id = {
+                    key: f"[{record['ref_no']}] {record.get('title') or '無題'} ({record.get('year') or '-'})"
+                    for key, record in bulk_options.items()
+                }
+                selected_bulk_ids = st.multiselect(
+                    "対象文献", list(bulk_options), format_func=bulk_label_by_id.get,
+                    key="list_bulk_selection", placeholder="文献を選択",
+                )
             selected_bulk_records = [bulk_options[i] for i in selected_bulk_ids if i in bulk_options]
             st.caption(f"{len(selected_bulk_records)}件を選択中")
 
@@ -3593,14 +3682,6 @@ elif menu == "一覧":
                     horizontal=True,
                     key="bulk_pdf_scope",
                 )
-                available_pdf_tags = sorted(
-                    {
-                        tag
-                        for record in records
-                        for tag in get_paper_tag_list(tag_map, record)
-                    },
-                    key=str.casefold,
-                )
                 selected_pdf_tag = None
                 if pdf_scope == "選択中":
                     pdf_targets = selected_bulk_records
@@ -3608,6 +3689,10 @@ elif menu == "一覧":
                     if not selected_bulk_records:
                         st.caption("文献を選択すると、その文献だけをPDF ZIPにできます。")
                 elif pdf_scope == "タグ":
+                    available_pdf_tags = sorted(
+                        {tag for record in records for tag in get_paper_tag_list(tag_map, record)},
+                        key=str.casefold,
+                    )
                     selected_pdf_tag = st.selectbox(
                         "タグ",
                         available_pdf_tags,
@@ -3693,7 +3778,7 @@ elif menu == "一覧":
                     st.caption("対象が変わりました。もう一度PDF ZIPを準備してください。")
 
             with bulk_tab4:
-                if selected_bulk_records:
+                if selected_bulk_records and tools_panel.open:
                     render_checked_exports(selected_bulk_records, key_prefix=f"{user_id}_bulk")
                 else:
                     st.caption("対象文献を選択してください。全件の出力は一覧のエクスポートから行えます。")
@@ -3761,7 +3846,7 @@ elif menu == "一覧":
                 "既にDOIがある文献について、Crossrefから巻・号・ページ・出版社を取得します。"
                 "既に入力済みの値は上書きしません。"
             )
-            metadata_gap_rows = build_metadata_gap_rows(doi_metadata_records)
+            metadata_gap_rows = build_metadata_gap_rows(doi_metadata_records) if metadata_popover.open else []
             if metadata_gap_rows:
                 st.dataframe(metadata_gap_rows, hide_index=True, use_container_width=True)
                 st.download_button(
@@ -3821,18 +3906,10 @@ elif menu == "一覧":
             pane_col1, pane_col2, pane_col3 = st.columns([1.05, 1.75, 2.35])
             with pane_col1:
                 render_section_header("ライブラリ", f"表示中: {len(records)}件")
-                if st.button(
+                st.button(
                     f"全ライブラリ ({len(all_records)})",
-                    key="list_pane_all_library",
-                    use_container_width=True,
-                    on_click=set_list_filters,
-                    kwargs={
-                        "collection_label": "すべて",
-                        "tag_label": "すべて",
-                        "smart_filter": "",
-                    },
-                ):
-                    st.rerun()
+                    key="list_pane_all_library", width="stretch", on_click=reset_list_filters,
+                )
 
                 pane_collection_counts = visible_counts(all_records, memberships)
                 for collection in collections:
@@ -3855,47 +3932,17 @@ elif menu == "一覧":
 
                 st.divider()
                 render_section_header("スマートフィルタ")
+                scoped_ids = {row["id"] for row in scoped_records}
+                pdf_count = len(scoped_ids & index.with_pdf)
+                statuses = Counter(row.get("status") for row in scoped_records)
                 smart_filter_options = [
                     ("", "すべて", len(scoped_records)),
-                    (
-                        "DOIなし",
-                        "DOIなし",
-                        sum(1 for record in scoped_records if not normalize_doi(record.get("doi"))),
-                    ),
-                    (
-                        "PDFなし",
-                        "PDFなし",
-                        sum(1 for record in scoped_records if not has_attachment_path(record.get("pdf_path"))),
-                    ),
-                    (
-                        "PDFあり",
-                        "PDFあり",
-                        sum(1 for record in scoped_records if has_attachment_path(record.get("pdf_path"))),
-                    ),
-                    (
-                        "未読",
-                        "未読",
-                        sum(1 for record in scoped_records if (record.get("status") or "") == "未読"),
-                    ),
-                    (
-                        "引用予定",
-                        "引用予定",
-                        sum(
-                            1
-                            for record in scoped_records
-                            if (record.get("status") or "") == "引用予定"
-                        ),
-                    ),
-                    (
-                        "メタデータ不足",
-                        "メタデータ不足",
-                        sum(
-                            1
-                            for record in scoped_records
-                            if normalize_doi(record.get("doi"))
-                            and has_missing_publication_metadata(record)
-                        ),
-                    ),
+                    ("DOIなし", "DOIなし", len(scoped_ids & index.missing_doi)),
+                    ("PDFなし", "PDFなし", len(scoped_records) - pdf_count),
+                    ("PDFあり", "PDFあり", pdf_count),
+                    ("未読", "未読", statuses["未読"]),
+                    ("引用予定", "引用予定", statuses["引用予定"]),
+                    ("メタデータ不足", "メタデータ不足", len(scoped_ids & index.incomplete)),
                 ]
                 for filter_value, filter_label, count in smart_filter_options:
                     selected_prefix = "● " if smart_filter == filter_value else ""
@@ -3912,7 +3959,7 @@ elif menu == "一覧":
                     st.divider()
                     render_section_header("タグ")
                     if st.button(
-                        "タグなし指定を解除",
+                        "タグ指定を解除",
                         key="list_pane_tag_all",
                         use_container_width=True,
                         on_click=set_list_filters,
@@ -3920,11 +3967,7 @@ elif menu == "一覧":
                     ):
                         st.rerun()
                     for tag in tag_options[:20]:
-                        tag_count = sum(
-                            1
-                            for record in scoped_records
-                            if tag in get_paper_tag_list(scoped_tag_map, record)
-                        )
+                        tag_count = tag_counts[tag]
                         selected_prefix = "● " if selected_tag == tag else ""
                         if st.button(
                             f"{selected_prefix}{tag} ({tag_count})",
@@ -3947,16 +3990,17 @@ elif menu == "一覧":
             selected_list_index = paper_ids.index(selected_list_paper_id)
 
             with pane_col2:
-                with st.container(horizontal=True, vertical_alignment="center", key="pane_heading"):
-                    st.text(f"文献 {len(records)}件", width="content")
-                    st.caption(f"選択中 {len(selected_bulk_records)}件", width="content")
+                if selected_bulk_records:
+                    st.caption(f"一括操作の対象　{len(selected_bulk_records)}件")
                 with st.container(horizontal=True, vertical_alignment="center", key="pane_navigation"):
+                    st.html('<a id="bunken-jump-list" class="bunken-jump" href="#bunken-jump-detail" target="_self">詳細へ ↓</a>',
+                            width="content")
                     st.button(
                         "", icon=":material/chevron_left:", help="前の文献",
                         key="list_pane_prev_paper", disabled=selected_list_index <= 0,
                         on_click=open_list_paper, args=(paper_ids[max(0, selected_list_index - 1)],),
                     )
-                    st.caption(f"{selected_list_index + 1} / {len(paper_ids)}")
+                    st.caption(f"{selected_list_index + 1} / {len(paper_ids)}", width="content")
                     st.button(
                         "", icon=":material/chevron_right:", help="次の文献",
                         key="list_pane_next_paper", disabled=selected_list_index >= len(paper_ids) - 1,
@@ -3965,14 +4009,12 @@ elif menu == "一覧":
                 page_size = 40
                 page_start = selected_list_index // page_size * page_size
                 if len(records) > page_size:
-                    page = st.selectbox(
-                        "表示範囲", range(0, len(records), page_size),
-                        index=page_start // page_size,
+                    st.session_state["list_pane_page"] = page_start
+                    st.selectbox(
+                        "表示範囲", range(0, len(records), page_size), label_visibility="collapsed",
                         format_func=lambda start: f"{start + 1}〜{min(len(records), start + page_size)} 件",
+                        key="list_pane_page", on_change=jump_to_paper_page, args=(paper_ids,),
                     )
-                    if page != page_start:
-                        open_list_paper(paper_ids[page])
-                        st.rerun()
                 with st.container(height=680, border=False, gap="small", key="pane_records"):
                     for record in records[page_start:page_start + page_size]:
                         record_id = str(record["id"])
@@ -3993,8 +4035,10 @@ elif menu == "一覧":
                             marker_html_parts.append(make_status_pill("補完待ち", "warning"))
                         with st.container(key=f"libcard_{record_id}", gap=None):
                             render_compact_paper_card(record, is_selected, "".join(marker_html_parts))
+                            # Keep titles as literal text in the accessible button name.
+                            card_title = str(record.get("title") or "無題").replace("`", "｀")
                             st.button(
-                                f"文献 {record['ref_no']} を開く",
+                                f"文献 {record['ref_no']} を開く　`{card_title}`",
                                 key=f"list_pane_open_card_{record_id}",
                                 on_click=open_list_paper, args=(record_id,),
                             )
@@ -4010,8 +4054,10 @@ elif menu == "一覧":
             selected_list_paper = paper_by_id[selected_list_paper_id]
             selected_citation_usage_map = get_citation_usage_map_for_display(user_id, all_records)
             with pane_col3:
-                with st.container(horizontal=True, vertical_alignment="center"):
-                    st.text("文献詳細")
+                with st.container(horizontal=True, vertical_alignment="center", key="pane_detail_heading"):
+                    st.text("文献詳細", width="content")
+                    st.html('<a id="bunken-jump-detail" class="bunken-jump" href="#bunken-jump-list" target="_self">↑ 一覧へ</a>',
+                            width="content")
                     selected_status = selected_list_paper.get("status")
                     status_options = READING_STATUSES if selected_status in READING_STATUSES else ["未設定", *READING_STATUSES]
                     status_key = f"pane_status_{selected_list_paper_id}_{selected_list_paper.get('updated_at')}"
@@ -4032,12 +4078,11 @@ elif menu == "一覧":
                             tag_map=tag_map,
                             citation_usage_map=selected_citation_usage_map,
                         )
-                        if st.button(
-                            "詳細を開く",
-                            key=f"list_pane_open_detail_{selected_list_paper['id']}",
+                        st.button(
+                            "詳細を開く", key=f"list_pane_open_detail_{selected_list_paper['id']}",
                             icon=":material/open_in_full:",
-                        ):
-                            open_library_detail(selected_list_paper["id"])
+                            on_click=select_library_detail, args=(selected_list_paper["id"],),
+                        )
                 with quick_tabs[1]:
                     if quick_tabs[1].open:
                         render_paper_pdf_preview(
@@ -4111,8 +4156,12 @@ elif menu == "一覧":
                         )
             st.stop()
 
-        for _, row in df.iterrows():
-            row_dict = row.to_dict()
+        page_records = card_page(records, (
+            keyword, status_filter, attachment_filter, selected_collection_label, smart_filter, selected_tag,
+            sort_option, added_oldest_first,
+        ))
+        citation_usage_map = get_citation_usage_map_for_display(user_id, page_records)
+        for row_dict in page_records:
             item_id = clean_optional_id(row_dict.get("item_id"))
             pdf_path = row_dict.get("pdf_path")
             signed_url = attachment_link(user_id, pdf_path)
@@ -4172,27 +4221,18 @@ elif menu == "一覧":
                             if details:
                                 st.caption(" / ".join(details))
 
-                action_col1, action_col2, action_col3, action_col4, action_col5 = st.columns(5)
-
-                with action_col1:
-                    if st.button("詳細", key=f"detail_{row_dict['id']}", use_container_width=True):
-                        open_library_detail(row_dict["id"])
-
-                with action_col2:
-                    if st.button("引用", key=f"cite_{row_dict['id']}", use_container_width=True):
-                        st.code(make_word_citation(row_dict, style="APA"))
-
-                with action_col3:
+                with st.container(horizontal=True, gap="small"):
+                    st.button("詳細", key=f"detail_{row_dict['id']}",
+                              on_click=select_library_detail, args=(row_dict["id"],))
+                    show_citation = st.button("引用", key=f"cite_{row_dict['id']}")
                     if signed_url:
-                        st.link_button("PDF", signed_url, key=f"card_pdf_{row_dict['id']}", width="stretch")
-
-                with action_col4:
+                        st.link_button("PDF", signed_url, key=f"card_pdf_{row_dict['id']}")
                     if supporting_url:
-                        st.link_button("資料", supporting_url, key=f"card_support_{row_dict['id']}", width="stretch")
-
-                with action_col5:
+                        st.link_button("資料", supporting_url, key=f"card_support_{row_dict['id']}")
                     if paper_url:
-                        st.link_button("Web", paper_url, key=f"card_web_{row_dict['id']}", width="stretch")
+                        st.link_button("Web", paper_url, key=f"card_web_{row_dict['id']}")
+                if show_citation:
+                    st.code(make_word_citation(row_dict, style="APA"))
 
                 with st.expander("並び順"):
                     order_col1, order_col2 = st.columns(2)
@@ -4327,9 +4367,8 @@ elif menu == "詳細":
             with nav_col3:
                 st.caption(f"{current_index + 1} / {len(paper_ids)}")
             with nav_col4:
-                if st.button("一覧へ戻る", key="detail_back_to_list"):
-                    st.session_state["active_menu"] = "一覧"
-                    st.rerun()
+                st.button("一覧へ戻る", key="detail_back_to_list",
+                          on_click=st.session_state.update, args=({"active_menu": "一覧"},))
 
             def format_detail_option(paper_id):
                 paper = paper_by_id[paper_id]
@@ -5299,7 +5338,7 @@ elif menu == "文書引用":
         st.header("Word文書の引用", width="content")
         with st.container(horizontal=True, width="content", gap="small"):
             if st.button("再読み込み", key="word_refresh", icon=":material/refresh:"):
-                fetch_list_records_cached.clear()
+                fetch_library_snapshot.clear()
                 get_citation_usage_map_for_refs_cached.clear()
             if st.button("Wordアドインの設定", key="documents_word_setup", icon=":material/description:"):
                 show_word_setup()

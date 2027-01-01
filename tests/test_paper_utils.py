@@ -17,6 +17,7 @@ from paper_utils import (
     fetch_duplicate_merge_backups,
     fetch_paper_collection_ids,
     filter_papers,
+    paper_search_text,
     filter_document_citations,
     describe_duplicate_group,
     find_duplicate_paper_groups,
@@ -350,6 +351,23 @@ class PaperUtilsCollectionTests(unittest.TestCase):
         self.assertEqual(len(update_calls), 1)
         self.assertEqual(update_calls[0][2]["annotation_type"], "drawing")
         self.assertEqual(update_calls[0][2]["page_number"], 2)
+
+    def test_search_words_span_fields_and_accept_doi_urls_and_phrases(self):
+        paper = {"id": "a", "title": "β　ｶﾀﾘｽﾄ study 1", "authors": "鈴木 Suzuki",
+                 "journal": "J. of  Science", "year": 2024, "doi": "10.1234/Test/1",
+                 "notes": "反応\n条件", "status": "未読", "pdf_path": "file.pdf"}
+        other = dict(paper, id="b", title="Study 2", year=2020, notes="", doi="10.1234/another")
+        papers = [other, paper]
+        for search_index in (None, {p["id"]: paper_search_text(p) for p in papers}):
+            for query in ("２０２４　ＳＵＺＵＫＩ", "カタリスト 反応 鈴木", "study 1",
+                          "https://doi.org/10.1234%2FTEST%2F1?source=x", "doi: 10.1234/Test/1",
+                          '"反応 条件" "j. of science"'):
+                with self.subTest(query=query, cached=bool(search_index)):
+                    self.assertEqual(filter_papers(papers, query, search_index=search_index), [paper])
+            self.assertEqual(filter_papers(papers, '"study suzuki"', search_index=search_index), [])
+            self.assertEqual(filter_papers(papers, "鈴木", status="既読", search_index=search_index), [])
+            self.assertEqual(filter_papers(papers, " 　", search_index=search_index), papers)
+        self.assertEqual(filter_papers([{"id": 1, "notes": None}], "unknown"), [])
 
     def test_filter_papers_uses_normalized_attachment_presence(self):
         papers = [

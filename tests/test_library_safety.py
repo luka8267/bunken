@@ -598,11 +598,99 @@ class LibrarySafetyTests(unittest.TestCase):
         updates = [call[2] for call in db.calls if call[:2] == ("items", "update")]
         self.assertEqual([update["abstract_note"] for update in updates], [original.replace("Old", "Updated")])
 
+    def test_search_reset_recovers_empty_view_and_refreshes_edited_text(self):
+        app, db = self.run_library("一覧")
+        app.selectbox(key="list_status_filter").select("未読").run()
+        app.text_input(key="list_keyword").input("２０２６　Ａｌｉｃｅ Study 1").run()
+        self.assertEqual([b.key for b in app.button if b.key and b.key.startswith("list_pane_open_card")],
+                         ["list_pane_open_card_p1"])
+        app.button(key="list_clear_keyword").click().run()
+        self.assertEqual(app.text_input(key="list_keyword").value, "")
+        self.assertEqual(app.selectbox(key="list_status_filter").value, "未読")
+        app.text_input(key="list_keyword").input("更新された文献").run()
+        self.assertTrue(any("該当する文献" in msg.value for msg in app.info))
+        db.tables["paper_items_view"][1]["title"] = "更新された文献"
+        app.button(key="refresh_list").click().run()
+        self.assertFalse(app.exception)
+        self.assertIsNotNone(app.button(key="list_pane_open_card_p2"))
+        app.selectbox(key="list_attachment_filter").select("PDFあり").run()
+        app.button(key="list_reset_filters").click().run()
+        self.assertFalse(app.exception)
+        for key in ("list_status_filter", "list_attachment_filter", "list_smart_filter"):
+            self.assertEqual(app.selectbox(key=key).value, "")
+        self.assertEqual(app.text_input(key="list_keyword").value, "")
+        self.assertIsNotNone(app.button(key="list_pane_open_card_p1"))
+        self.assertFalse(any(c[1] in ("insert", "update", "delete") for c in db.calls))
+
+    def test_return_from_detail_keeps_search_scope_and_view(self):
+        app, _ = self.run_library("一覧", "カード")
+        app.text_input(key="list_keyword").input("Study 1").run()
+        app.selectbox(key="list_status_filter").select("未読").run()
+        app.selectbox(key="list_sort").select("タイトル").run()
+        app.button(key="detail_p1").click().run()
+        self.assertEqual(app.session_state["active_menu"], "詳細")
+        app.button(key="detail_back_to_list").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.text_input(key="list_keyword").value, "Study 1")
+        self.assertEqual(app.selectbox(key="list_status_filter").value, "未読")
+        self.assertEqual(app.selectbox(key="list_sort").value, "タイトル")
+        self.assertEqual(app.session_state["list_view_mode"], "カード")
+        self.assertIsNotNone(app.button(key="detail_p1"))
+        self.assertFalse(any(b.key == "detail_p2" for b in app.button))
+
+    def test_card_page_changes_only_visible_cards_and_resets_on_search(self):
+        app, db = self.run_library("一覧", "カード")
+        rows = db.tables["paper_items_view"]
+        rows.extend(dict(rows[0], id=f"p{i}", item_id=None, title=f"Record {i}", display_order=i)
+                    for i in range(3, 23))
+        app.button(key="refresh_list").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len([b for b in app.button if (b.key or "").startswith("detail_")]), 20)
+        self.assertFalse(any(widget.key == "list_bulk_selection" for widget in app.multiselect))
+        app.session_state["list_tools"] = True
+        app.run()
+        self.assertEqual(len(app.multiselect(key="list_bulk_selection").options), 22)
+        app.button(key="list_card_next").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.button(key="list_card_next").disabled)
+        app.button(key="detail_p1").click().run()
+        app.button(key="detail_back_to_list").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox(key="list_card_page").value, 20)
+        self.assertIsNotNone(app.button(key="detail_p1"))
+        app.text_input(key="list_keyword").input("2026").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.button(key="list_card_prev").disabled)
+        self.assertIsNotNone(app.button(key="detail_p22"))
+
+    def test_pane_crosses_page_boundaries_in_both_directions(self):
+        app, db = self.run_library("一覧")
+        rows = db.tables["paper_items_view"]
+        rows.extend(dict(rows[0], id=f"p{i}", item_id=None, title=f"Record {i}", display_order=i)
+                    for i in range(3, 42))
+        app.button(key="refresh_list").click().run()
+        app.button(key="list_pane_open_card_p2").click().run()
+        app.button(key="list_pane_next_paper").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox(key="list_pane_page").value, 40)
+        self.assertIsNotNone(app.button(key="list_pane_open_card_p1"))
+        app.button(key="list_pane_prev_paper").click().run()
+        self.assertEqual(app.selectbox(key="list_pane_page").value, 0)
+        self.assertEqual(app.session_state["list_selected_paper_id"], "p2")
+        app.selectbox(key="list_pane_page").select(40).run()
+        self.assertEqual(app.session_state["list_selected_paper_id"], "p1")
+
     def test_pane_multiselect_and_filter_scope(self):
         app, _ = self.run_library("一覧")
         for key in ["p1", "p2"]:
             app.button(key="list_pane_bulk_select_" + key).click().run()
             self.assertFalse(app.exception)
+        self.assertEqual(set(app.session_state["list_bulk_selection"]), {"p1", "p2"})
+        app.session_state["list_tools"] = True
+        app.run()
+        self.assertEqual(set(app.multiselect(key="list_bulk_selection").value), {"p1", "p2"})
+        app.session_state["list_tools"] = False
+        app.run()
         self.assertEqual(set(app.session_state["list_bulk_selection"]), {"p1", "p2"})
         app.text_input(key="list_keyword").input("Study 1").run()
         self.assertFalse(app.exception)

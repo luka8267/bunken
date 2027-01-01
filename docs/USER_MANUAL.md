@@ -62,11 +62,26 @@ Use `一覧` for normal library work. On phones you can switch screens in the
 top menu when the sidebar is closed. The sidebar still contains account and
 add-in settings.
 
+Press `/` outside an input to focus the search box. Enter a title, author,
+journal, year, DOI, DOI URL or note and press Enter. Separate terms with
+spaces to find all of them across fields, for example `鈴木 2024`. Use double
+quotes for a phrase such as `"reaction rate"`. The list ignores case and
+normalizes full-width and half-width forms. Use Esc in the search box or
+the × button to clear just the text. When filters are active, `すべて解除`
+clears both the text and the filters.
+
 - Left pane: collections, tags and smart filters. On narrow screens use `絞り込み`.
 - Center pane: click a paper to open it, or use `選択` to add it to a bulk
-  selection. `表示範囲` changes pages without losing selections within a filter.
+  selection. After submitting a search, press ↓ to focus the first result,
+  move with ↑ or ↓ and press Enter to open it. The range selector switches
+  pages of 40 papers without losing selections within a filter.
 - Right pane: quick status changes, overview, PDF, reading notes, tags, citation export, Word usage,
-  and editing.
+  and editing. On a phone, use `詳細へ` and `一覧へ` to move between panes.
+
+In `カード`, use `前へ`, `次へ` or the range selector to move through 20 papers
+at a time. Use `一覧へ戻る` from a paper’s detail screen to restore the search,
+filters, sort order and view. Open `一括操作・出力・書誌補完` for the export, DOI lookup and
+metadata tools. Exporting the filtered list includes every matching page.
 
 Bulk collection additions preserve previous memberships. If a collection
 cannot be loaded, retry before continuing. Deletion requires confirmation

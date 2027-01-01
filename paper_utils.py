@@ -559,6 +559,27 @@ def search_user_papers(supabase, user_id, keyword, columns="id, title, authors, 
     return _active_only(query.execute())
 
 
+def paper_search_text(paper):
+    """Plain text only. Keep the normalized copy out of edits and exports."""
+    fields = ("title", "authors", "journal", "year", "doi", "notes")
+    text = " ".join(str(paper.get(field) or "") for field in fields)
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def paper_search_terms(keyword):
+    text = normalize_title_for_match(keyword)
+    text = re.sub(r"\bdoi:\s*(?=10\.\d{4,9}/)", "", text)
+    terms = []
+    for token in re.findall(r'"[^"]+"|\S+', text):
+        if token.startswith('"') and token.endswith('"') and len(token) > 2:
+            token = token[1:-1].strip()
+        if token.startswith(("http://", "https://", "doi.org/", "dx.doi.org/")):
+            token = normalize_identifier(token, extract=True).casefold() or token
+        if token:
+            terms.append(token)
+    return list(dict.fromkeys(terms))
+
+
 def filter_papers(
     papers,
     keyword="",
@@ -566,17 +587,20 @@ def filter_papers(
     year_to=None,
     status="",
     attachment_filter="",
+    *,
+    search_index=None,
 ):
-    normalized_keyword = (keyword or "").casefold().strip()
+    terms = paper_search_terms(keyword)
+    # Avoid matching e.g. "Study 1" against the common DOI prefix "10.".
+    numbers = [re.compile(rf"(?<!\d){term}(?!\d)") for term in terms if term.isdecimal()]
     filtered = []
 
     for paper in papers or []:
-        if normalized_keyword:
-            haystack = " ".join(
-                str(paper.get(field) or "")
-                for field in ("title", "authors", "journal", "doi", "notes")
-            ).casefold()
-            if normalized_keyword not in haystack:
+        if terms:
+            text = search_index[paper["id"]] if search_index is not None else paper_search_text(paper)
+            if not all(term in text for term in terms):
+                continue
+            if numbers and not all(pattern.search(text) for pattern in numbers):
                 continue
 
         year = paper.get("year")
@@ -588,6 +612,9 @@ def filter_papers(
         if status and paper.get("status") != status:
             continue
 
+        if not attachment_filter:
+            filtered.append(paper)
+            continue
         has_pdf = has_attachment_path(paper.get("pdf_path"))
         has_supporting = has_attachment_path(paper.get("supporting_path"))
         if attachment_filter == "PDFあり" and not has_pdf:
