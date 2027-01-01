@@ -87,7 +87,8 @@ class RestoreDrill(unittest.TestCase):
                      "folder": "not-a-real-folder", "password": secrets.token_urlsafe(32)}
             local = "rclone:drill:" + str(home / "remote")
             with patch("bunken_backup.repository.drive_repository", return_value=local), \
-                    patch.dict(os.environ, RCLONE_CONFIG_DRILL_TYPE="local", RCLONE_CONFIG=os.devnull):
+                    patch.dict(os.environ, RCLONE_CONFIG_DRILL_TYPE="local",
+                               RCLONE_CONFIG=str(home / "test-rclone.conf")):
                 repo = Repository(home, vault)
                 bad = Repository(home, dict(vault, password="wrong"))
             repo.run("init", "--repository-version", "2")

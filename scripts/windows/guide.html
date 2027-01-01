@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>bunken　Windows でバックアップを始める</title>
+<style>
+:root{font-family:"Yu Gothic UI","Meiryo","Noto Sans CJK JP",sans-serif;color:#1b3540;background:#f6f9f8;line-height:1.9;font-size:16px}
+*{box-sizing:border-box}
+body{margin:0}
+header{background:#083c42;color:white}
+header div,main{width:min(95%,1050px);margin:auto}
+header div{display:flex;gap:20px;padding:20px 16px;align-items:center;justify-content:space-between}
+header b{font:600 1.7rem Georgia,serif;letter-spacing:-.04em}
+header span,label{font-size:.92rem;color:#c5e4df}
+main{display:grid;grid-template-columns:214px minmax(0,1fr);gap:58px;padding:46px 16px 96px}
+nav{align-self:start;position:sticky;top:2rem;display:grid;gap:7px}
+nav b{font-size:.83rem;color:#536d71;letter-spacing:.1em;margin:0 0 5px}
+a{color:#006457;text-underline-offset:.23em}
+a:hover,a:focus-visible{color:#0d4038;text-decoration:underline;text-decoration-thickness:2px}
+nav a{text-decoration:none;padding:3px 0}
+nav a span{font-variant-numeric:tabular-nums;color:#648580;font-size:.83rem;padding-right:.7rem}
+h1,h2,h3{color:#0b3f42;line-height:1.45;letter-spacing:.01em}
+h1{margin:.23em 0 .4em;font-size:clamp(1.5rem,3.5vw,2.15rem)}
+h2{margin:0 0 .95em;font-size:1.45rem}
+h3{font-size:1.1rem;margin-top:1.6em}
+.lead{font-size:1.05rem}
+.meta{color:#00695c;font-weight:600;font-size:.9rem}
+section{padding:1.8rem 0 0;margin:2.6rem 0 0;border-top:1px solid #c9dad7;scroll-margin-top:12px}
+code,kbd{font-family:"Cascadia Mono",Consolas,monospace;color:#0a514a;background:#e2f0ec;padding:.15em .36em;border-radius:.22em;overflow-wrap:anywhere}
+kbd{font-weight:bold;background:white;color:#1a4846;border:1px solid #a7bfbc;border-bottom-width:2px;white-space:nowrap}
+strong{color:#0d4745}
+ol,ul{padding-left:1.65rem}
+li{margin:.66rem 0;padding-left:.25rem}
+li::marker{color:#007466;font-weight:700}
+aside{padding:.8rem 1.14rem;background:#e4f3ed;border-left:4px solid #008570}
+aside.key{background:#fff4dc;border-color:#bf7915}
+table{width:100%;background:white;border-collapse:collapse;text-align:left;font-size:.96rem}
+th,td{padding:.66em .92em;border-bottom:1px solid #d5e3df;vertical-align:top}
+th{background:#e4efec;color:#0d4745}
+td:first-child{width:27%}td:last-child{overflow-wrap:anywhere}
+small{color:#465e67}
+@media(max-width:740px){
+ main{display:block;padding:20px 8px 55px}
+ nav{display:flex;flex-wrap:wrap;position:static;gap:.25rem 1.1rem;margin-bottom:1.5rem;font-size:.88rem}
+ nav a span,nav b{display:none}header div{padding:13px 8px}header span{font-size:.8rem}
+ th,td{padding:.5em .55em}td:first-child{width:31%}aside{padding:.7rem .9rem}h2{font-size:1.25rem}}
+@media print{main{display:block;padding:0;width:100%}header,nav{display:none}section{margin-top:1rem}body{background:white}h2,h3{break-after:avoid}tr,aside{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div><b>bunken</b><span>Windows 版　｜　Google ドライブ</span></div></header>
+<main>
+<nav aria-label="目次">
+<b>このページの内容</b>
+<a href="#start"><span>01</span>最初の保存</a>
+<a href="#daily"><span>02</span>毎日の設定</a>
+<a href="#status"><span>03</span>結果を確認する</a>
+<a href="#restore"><span>04</span>復元する</a>
+<a href="#help"><span>05</span>困ったとき</a>
+</nav>
+<article>
+<div class="meta">Windows 10・11　x64</div>
+<h1>Windows でバックアップを始める</h1>
+<p class="lead">ZIPを「すべて展開」して、<code>bunken.cmd</code> をダブルクリックします。Python、restic、rclone は同梱済みです。コマンドの手入力や管理者権限は不要です。</p>
+<aside>以前に保存したデータを別のPCに戻したい場合は、<a href="#restore">復元する</a>から始めます。新しい復元鍵を作成する必要はありません。</aside>
+<section id="start">
+<h2>最初の保存</h2>
+<ol>
+<li>展開したフォルダはPC内の、普段使う本人だけが書き込める場所に置きます。おすすめは <code>%LOCALAPPDATA%\bunken</code> です。Google ドライブやOneDriveとの同期フォルダを避けてください。ZIP内から直接実行するとファイルが不足します。</li>
+<li><code>bunken.cmd</code> を開きます。拡張子が非表示の場合は「bunken」と表示されます。メニューで <kbd>1</kbd> を入力して <kbd>Enter</kbd> を押し、内容を確認してもう一度 <kbd>1</kbd> を入力します。</li>
+<li>ブラウザで、専用フォルダ「bunken バックアップ」を所有するGoogleアカウントを選びます。既存のフォルダに保存するため、rclone は<strong>ドライブ全体の読み書き権限</strong>を求めます。バックアップは専用フォルダ内の <code>bunken-restic-v1</code> に保存します。</li>
+<li>元の画面に戻り、bunkenのメールアドレスとパスワードを入力します。パスワードの文字は表示されません。Googleのパスワードをここに入力しないでください。</li>
+<li>初回の保存と検証が終わるまで画面を閉じないでください。メニュー <kbd>6</kbd> で復元鍵の場所を開きます。</li>
+</ol>
+<aside class="key"><strong>復元鍵を別の場所にも保管してください。</strong><br><code>recovery.json</code> だけを、暗号化したUSBメモリなどにコピーします。鍵を失うと復号できません。鍵、セッション、rcloneの設定ファイルをDriveに置いたり、チャットで送ったりしないでください。</aside>
+<p>初期設定が済むと <kbd>1</kbd> は「今すぐ保存」に変わります。同日中の変更も反映でき、当日の古い日次保存は整理されます。</p>
+</section>
+<section id="daily">
+<h2>毎日の設定</h2>
+<p>最初の保存後に一度だけ設定します。メニュー <kbd>3</kbd> を選ぶと、このPCの場所に合わせた入力例が開きます。<strong>表示だけでは登録されません。</strong></p>
+<ol>
+<li><kbd>Windows</kbd> ＋ <kbd>R</kbd> を押し、<code>taskschd.msc</code> を開きます。右側の「タスクの作成」をクリックします。</li>
+<li>全般で名前を「bunken 日次保存」とし、初回設定したユーザーの「ユーザーがログオンしているときのみ実行する」を選びます。「最上位の特権で実行する」はオフにします。</li>
+<li>「トリガー」→「新規」で「毎日」を選び、PCをよく使う時刻を指定します。例は21時です。Windowsに設定されている現地時刻で動きます。</li>
+<li>「操作」→「新規」→「プログラムの開始」で、メニュー <kbd>3</kbd> に表示した「プログラム」「引数」「開始」の3項目をそれぞれコピーします。</li>
+<li>「設定」で<strong>「スケジュールされた時刻にタスクを開始できなかった場合、すぐにタスクを実行する」</strong>をオンにします。既に実行中の場合は新しいインスタンスを開始しない設定にします。</li>
+<li>ノートPCでバッテリー使用時にも保存したい場合は「条件」の電源制限を外します。「OK」で保存します。</li>
+<li>タスク スケジューラ ライブラリで「bunken 日次保存」を右クリックして「実行」を選び、終了後に結果を確認してください。動作中のウィンドウは完了すると閉じます。</li>
+</ol>
+<p>電源オフやスリープ中は保存されません。予定時刻を過ぎた場合は次の起動とログイン後に遅れて実行されることがあります。取得できるのはその時点の内容です。同じ日本時間の日付に正常な日次保存があれば自動実行時は再保存しません。</p>
+</section>
+<section id="status">
+<h2>結果を確認する</h2>
+<p><code>bunken.cmd</code> のメニュー上部で直近の保存と全件検証の結果を別々に確認できます。初回の目印は「完了」と「検証済み」です。検証に失敗したらネット接続を確認し、<kbd>4</kbd> で再検証してください。bunkenのサイドバー「バックアップ」には最終成功日時や保存件数が表示されます。PCで報告できなかった場合は、PC側の表示日時を確認してください。</p>
+<table>
+<thead><tr><th>前回の実行結果</th><th>確認すること</th></tr></thead>
+<tbody><tr><td><code>0x0</code></td><td>正常終了、または本日分を保存済みです。</td></tr>
+<tr><td><code>0x1</code></td><td>失敗しました。ネット接続と空き容量を確認し、必要に応じて再ログインします。</td></tr>
+<tr><td><code>0x2</code></td><td>PC側に「一部欠落」と出ていれば元のPDFなどが見つかりません。取得できた分は保存します。PC側の記録が古い場合は、タスクに登録したパスも確認します。</td></tr></tbody>
+</table>
+<p>本人の文献、タグ、コレクション、読書メモ、注釈、添付ファイル、Wordから同期した引用情報を保存します。日次30世代、月次12世代を維持します。15テーブルの構造は初回と7日ごとに記録します。Word原稿と端末内の研究ノートは別に保存してください。</p>
+</section>
+<section id="restore">
+<h2>復元する</h2>
+<ol>
+<li>メニュー <kbd>2</kbd> を選びます。新しいPCでは保管した <code>recovery.json</code> のパスを入力し、元のGoogleアカウントを選びます。bunkenにログインできなくても復元できます。</li>
+<li>履歴から保存日時を確認し、取り出したい世代の番号を入力します。「一部欠落」の世代を選んだ場合はもう一度確認します。</li>
+<li>検証が済むと、<code>%USERPROFILE%\bunken-restores</code> の下に新しいフォルダが開きます。<code>index.html</code> で添付資料を確認し、文献情報は <code>library.json</code> を参照してください。</li>
+</ol>
+<p>復元物は平文です。<code>INCOMPLETE</code> が残ったフォルダは使用しないでください。既存データや本番DBを上書きする処理はありません。メニュー <kbd>4</kbd> で全データを読み戻して整合性を検査できます。</p>
+<p>PCを買い替えて毎日の保存も引き継ぐ場合は、以前のPCでの実行を止めます。新しいPCで鍵を読み込んだ後に <kbd>5</kbd> → <kbd>1</kbd> で本人のbunkenアカウントにログインし、<kbd>1</kbd> で保存を確認してから <a href="#daily">毎日の設定</a>を行います。</p>
+</section>
+<section id="help">
+<h2>困ったとき</h2>
+<ul>
+<li>認証エラーが出たら <kbd>5</kbd> を選び、bunkenの再ログインは <kbd>1</kbd>、Googleへの再接続は <kbd>2</kbd> で行います。</li>
+<li>初回に鍵が作成された後、保存先の初期化だけが失敗した場合は <kbd>5</kbd> → <kbd>3</kbd> で再試行します。既存の鍵を削除しないでください。</li>
+<li>フォルダを移動した場合は、改めて <kbd>3</kbd> でパスを確認し、既存のタスクの「操作」を更新します。実行するPCは1台にしてください。</li>
+<li>Windowsの保護機能で起動が止まる場合は無効化せず、配布元とファイルを確認してください。従来版のZIPと手順も利用できます。</li>
+</ul>
+<small>Windows版の設定は <code>%USERPROFILE%\.bunken-backup</code> に保存されます。PCのディスク暗号化を推奨します。バックアップ先の内部ファイルは個別に移動・編集しないでください。</small>
+</section>
+</article>
+</main>
+</body>
+</html>

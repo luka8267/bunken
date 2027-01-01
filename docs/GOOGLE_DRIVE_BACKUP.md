@@ -14,7 +14,16 @@
 
 Word原稿、未同期の引用、ブラウザ内の研究ノート、Supabase Auth、他人のデータは対象外です。原稿はWordの保存先で履歴を管理し、研究ノートは研究画面でJSONを書き出してください。個人用バックアップと運営者のDBバックアップを併用します。
 
-## 最初の設定
+## Windows 用の同梱版を受け取った場合
+
+Windows 10 / 11 x64 では `bunken-Windows-x64.zip` をクラウド同期外の本人専用フォルダに「すべて展開」して、`bunken.cmd` を開きます。Python、restic、rclone は同梱済みです。
+
+1. 初めての場合は「1」で Google と bunken にログインし、保存と全件検証を確認します。既存フォルダへの保存のため、rclone は Google ドライブ全体の読み書き権限を求めます。別の PC で取得済みのデータを復元する場合は「2」から始めます。
+2. 「6」で復元鍵の場所を開き、`recovery.json` だけを暗号化した USB メモリなどにコピーします。
+3. 「3」で表示される入力例を使い、Windows のタスク スケジューラに初回設定と同じユーザーで登録します。表示だけでは登録されません。
+4. 詳しい手順は同梱の「使い方.html」を参照してください。配布担当者向けの[同梱版の作成手順](../scripts/windows/README.md)もあります。
+
+## 個別にインストールする場合の初期設定
 
 1. ディスクが暗号化された信頼できるPCを1台選びます。WindowsではBitLocker、MacではFileVaultなどを使えます。作業場所には、クラウドと同期しない個人用のローカルフォルダを指定します。
 2. [Python](https://www.python.org/downloads/) 3.11以降、[restic](https://restic.readthedocs.io/en/stable/020_installation.html) 0.18.1以降、[rclone](https://rclone.org/install/) 1.60以降をインストールします。シェルを開き直し、`restic version` と `rclone version` で確認します。

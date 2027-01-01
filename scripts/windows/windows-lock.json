@@ -1,0 +1,54 @@
+{
+  "python-3.14.11-embed-amd64.zip": {
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+    "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+  },
+  "restic_0.20.0_windows_amd64.zip": {
+    "url": "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_windows_amd64.zip",
+    "sha256": "bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe"
+  },
+  "RESTIC-LICENSE.txt": {
+    "url": "https://raw.githubusercontent.com/restic/restic/v0.20.0/LICENSE",
+    "sha256": "6f08a01a9fab5b24e139a09f15cc24a73087c7bc09e3bacf099fdf2d767bf897"
+  },
+  "rclone-v1.76.1-windows-amd64.zip": {
+    "url": "https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-windows-amd64.zip",
+    "sha256": "dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8"
+  },
+  "RCLONE-LICENSE.txt": {
+    "url": "https://raw.githubusercontent.com/rclone/rclone/v1.76.1/COPYING",
+    "sha256": "8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04"
+  },
+  "certifi-2026.11.20-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/certifi/2026.11.20/json",
+    "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+  },
+  "cffi-2.1.1-cp314-cp314-win_amd64.whl": {
+    "pypi": "https://pypi.org/pypi/cffi/2.1.1/json",
+    "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48"
+  },
+  "charset_normalizer-3.5.3-cp314-cp314-win_amd64.whl": {
+    "pypi": "https://pypi.org/pypi/charset_normalizer/3.5.3/json",
+    "sha256": "b66a0e045cf859d7418f26a554509b65f21ebb6d90a95152460781939e8264f4"
+  },
+  "cryptography-50.0.2-cp311-abi3-win_amd64.whl": {
+    "pypi": "https://pypi.org/pypi/cryptography/50.0.2/json",
+    "sha256": "7afa5a6602a9f29af1f3a2965f831bae7c9d5d597b7cbb716d41ab3b7d89879c"
+  },
+  "idna-3.22-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/idna/3.22/json",
+    "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
+  },
+  "pycparser-3.12-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/pycparser/3.12/json",
+    "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+  },
+  "requests-2.33.1-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/requests/2.33.1/json",
+    "sha256": "4e6d1ef462f3626a1f0a0a9c42dd93c63bad33f9f1c1937509b8c5c8718ab56a"
+  },
+  "urllib3-2.8.1-py3-none-any.whl": {
+    "pypi": "https://pypi.org/pypi/urllib3/2.8.1/json",
+    "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435"
+  }
+}
