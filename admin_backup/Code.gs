@@ -50,6 +50,7 @@ function files_() {
     (list.files || []).forEach(function (f) {
       private_(f, CONFIG.folder);
       const o = PART_NAME.exec(f.name), s = SNAP_NAME.exec(f.name);
+      require_(s || !/\.bks$/i.test(f.name), '保存一覧のファイル名を確認してください。');
       if (!o && !s) return;
       require_((o ? o[1] : s[2]) === CONFIG.tag, '鍵の異なる保存先です。');
       require_((o || s)[3] === f.sha256Checksum, '保存済みデータの検証に失敗しました。');
@@ -134,48 +135,94 @@ function inspect_(f, inventory) {
   return {file: f, at: v.at, missing: v.missing, ids: v.chunks.map(function (p) { return p.id; })};
 }
 
-// Retain the last restore point on 30 days and in 12 months (JST), plus the most recent clean one.
-// Nothing moves to trash before all restore points have been accounted for.
-function plan_(history) {
-  const days = new Set(), months = new Set(), live = new Set(), expired = [];
-  let clean = false;
-  history.slice().sort(function (a,b) { return b.at.localeCompare(a.at); }).forEach(function (h) {
-    const day = day_(h.at), month = day.slice(0,7);
-    const keep = (!days.has(day) && days.size < 30) || (!months.has(month) && months.size < 12) ||
-      (!clean && h.missing === 0);
-    if (h.missing === 0) clean = true;
-    days.add(day);
-    months.add(month);
-    if (keep) h.ids.forEach(function (id) { live.add(id); });
-    else expired.push(h.file);
-  });
-  return {live: live, expired: expired};
+// One calendar month in Japan. A Jan 31 snapshot expires on Feb 28 (Feb 29 in a leap year).
+function expiresOn_(at) {
+  const [year, month, day] = day_(at).split('-').map(Number);
+  // month is one-based here, so it already indexes the next month in Date.UTC.
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(day, last))).toISOString().slice(0, 10);
 }
 
-function rotate_(inventory, deadline) {
-  if (inventory.snapshots.length <= 30) return;
+function plan_(history, asOf) {
+  const today = day_(asOf);
+  const live = new Set(), past = new Set(), expired = [], retained = [];
+  history.forEach(function (h) {
+    require_(day_(h.at) <= today, '保存一覧に未来の日付があります。時刻を確認してください。');
+    if (expiresOn_(h.at) <= today) {
+      expired.push(h.file);
+      h.ids.forEach(function (id) { past.add(id); });
+    } else {
+      retained.push(h.file);
+      h.ids.forEach(function (id) { live.add(id); });
+    }
+  });
+  require_(history.some(h => day_(h.at) === today), '本日分の保存を確認できないため整理を中止しました。');
+  return {live: live, past: past, expired: expired, retained: retained};
+}
+
+function rotate_(inventory, deadline, asOf) {
+  const mode = PropertiesService.getScriptProperties().getProperty('BUNKEN_EXPIRY_MODE') || 'TRASH';
+  require_(mode === 'TRASH' || mode === 'PERMANENT',
+    '保存済みですが整理を中止しました。BUNKEN_EXPIRY_MODE の値を確認してください。');
+  function checkTime() {
+    require_(Date.now() < deadline, '保存済みですが整理が未完了です。再実行してください。');
+  }
   const history = [];
   for (const f of inventory.snapshots) {
-    if (Date.now() > deadline) return;
+    checkTime();
     history.push(inspect_(f, inventory));
   }
-  if (Date.now() > deadline) return;
-  const plan = plan_(history);
+  const plan = plan_(history, asOf);
+  const today = day_(asOf);
+  const unused = [];
+  for (const [id, f] of inventory.objects) {
+    if (plan.live.has(id)) continue;
+    // Parts exclusive to expired snapshots go with them. Give incomplete uploads a month to finish.
+    if (plan.past.has(id) || (Number.isFinite(Date.parse(f.createdTime)) &&
+        expiresOn_(f.createdTime) <= today)) unused.push(f);
+  }
+  if (!plan.expired.length && !unused.length) return '';
   folders_();
-  function trash(f) {
+  function discard(f) {
+    checkTime();
     const actual = Drive.Files.get(f.id, {fields: FIELDS});
     private_(actual, CONFIG.folder);
-    require_(actual.name === f.name && actual.sha256Checksum === f.sha256Checksum, '世代管理中に変更されました。');
-    Drive.Files.update({trashed: true}, f.id, null, {fields: 'id,trashed'});
+    require_(actual.id === f.id && actual.name === f.name && actual.sha256Checksum === f.sha256Checksum &&
+      actual.mimeType !== 'application/vnd.google-apps.folder', '世代管理中に変更されました。');
+    if (mode === 'PERMANENT') {
+      // Drive v3 files.delete is named remove in Apps Script. Never empty the account's trash.
+      Drive.Files.remove(f.id);
+      return;
+    }
+    const result = Drive.Files.update({trashed: true}, f.id, null, {fields: 'id,trashed'});
+    require_(result && result.id === f.id && result.trashed === true, 'ゴミ箱への移動を確認できません。');
   }
-  for (const f of plan.expired) {
-    if (Date.now() > deadline) return;
-    trash(f);
+  function verifyRemaining(expected) {
+    checkTime();
+    const remaining = files_();
+    require_(remaining.snapshots.length === expected.length && remaining.snapshots.every(f =>
+      expected.some(g => g.id === f.id && g.name === f.name && g.sha256Checksum === f.sha256Checksum)),
+      '整理中に保存一覧が変わったため、整理を中止しました。再実行してください。');
+    plan.live.forEach(id => {
+      const f = remaining.objects.get(id), before = inventory.objects.get(id);
+      require_(f && f.id === before.id && f.name === before.name, '使用中のパーツが変更されました。');
+    });
+    return remaining;
   }
-  for (const [id, f] of inventory.objects) {
-    if (Date.now() > deadline) return;
-    if (!plan.live.has(id) && Date.parse(f.createdTime) < Date.now() - 35 * 86400000) trash(f);
+  if (mode === 'PERMANENT' && plan.expired.length) verifyRemaining(inventory.snapshots);
+  plan.expired.forEach(discard);
+  // Never remove a part if a manifest survived deletion or another writer added a new one.
+  if (unused.length || mode === 'PERMANENT') verifyRemaining(plan.retained);
+  if (unused.length) {
+    unused.forEach(discard);
+    if (mode === 'PERMANENT') {
+      const remaining = verifyRemaining(plan.retained);
+      const ids = new Set(Array.from(remaining.objects.values(), f => f.id));
+      require_(unused.every(f => !ids.has(f.id)), '不要なパーツの削除を確認できません。');
+    }
   }
+  return '　期限切れ ' + plan.expired.length + '世代　未使用 ' + unused.length + 'パーツ　' +
+    (mode === 'PERMANENT' ? '完全削除' : 'ゴミ箱へ移動');
 }
 
 function backupDaily() {
@@ -214,7 +261,7 @@ function backupDaily() {
     if (sameDay) {
       status = '本日分は保存済み　アカウント ' + old.accounts + '　ファイル ' + old.files +
         '　再転送 ' + uploaded + '　元データで欠落 ' + old.missing;
-      rotate_(inventory, deadline);
+      status += rotate_(inventory, deadline, v.at);
       console.log(status);
       return status;
     }
@@ -224,7 +271,7 @@ function backupDaily() {
     inventory.snapshots.unshift(f);
     status = '保存と検証が完了　アカウント ' + v.accounts +
       '　ファイル ' + v.files + '　新規転送 ' + uploaded + '　元データで欠落 ' + v.missing;
-    rotate_(inventory, deadline);
+    status += rotate_(inventory, deadline, v.at);
     console.log(status);
     return status;
   } catch (err) {
