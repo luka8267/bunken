@@ -50,7 +50,7 @@ textarea{width:100%;height:210px;font-size:.8rem;background:#fff;border:1px soli
 <h1>全員分のバックアップを始める</h1>
 <p>管理者だけが行う設定です。Google のクラウド上で毎日実行するため、個々の利用者の登録もPCの起動も不要です。専用フォルダを所有するGoogleアカウントと、対象のSupabaseプロジェクトの管理者権限を用意してください。</p>
 <aside><strong>開始の目印</strong>　手動テストの完了後に、Google Apps Script の「トリガー」に <code>backupDaily</code> が1件表示されていることを確認してください。初回保存だけでは毎日の実行は始まりません。</aside>
-<p><strong>保存期間は1か月です。</strong> すでに日次実行を設定した方は、<a href="#code">手順2のコード</a>で既存のコードを置き換えて保存し、<code>backupDaily</code> を一度実行してください。トリガーや鍵の再登録は不要です。</p>
+<p><strong>保存期間は1か月です。期限切れ分は完全削除され、ゴミ箱から復元できません。</strong> すでに日次実行を設定した方は、<a href="#code">手順2のコード</a>で既存のコードを置き換えて保存し、<code>backupDaily</code> を一度実行してください。トリガーや鍵の再登録は不要です。</p>
 <section id="key"><h2>1　復元鍵を別の場所に保管する</h2>
 <p><a href="__DASHBOARD__" target="_blank" rel="noopener noreferrer">Supabaseの対象プロジェクト</a>で「Vault」を開きます。見つからないときはダッシュボード内の検索で「Vault」を探してください。</p>
 <ol><li><code>bunken_admin_recovery_v1</code> の値を表示し、パスワード管理ツールや暗号化したUSBメモリに保存します。64文字すべてを保管してください。</li>
@@ -73,7 +73,7 @@ textarea{width:100%;height:210px;font-size:.8rem;background:#fff;border:1px soli
 <li>SupabaseのVaultに戻り、今度は <code>bunken_admin_transfer_v1</code> の値をコピーします。これは暗号化データの取得用です。</li>
 <li>Apps Script の「プロジェクトの設定」→「スクリプト プロパティ」→「スクリプト プロパティを追加」を選びます。プロパティ名に <code>BUNKEN_TRANSFER</code>、値にコピーした転送用の鍵を貼り付けて保存します。鍵をコード本文には書きません。</li>
 <li>エディタに戻り、画面上部の関数一覧から <code>backupDaily</code> を選んで「実行」します。Googleの承認画面で、保存先を所有するアカウントと権限を確認します。Drive全体の読み書きと外部接続の権限を使うため、プロジェクトの共有は避けてください。</li>
-<li>実行ログに「本日分は保存済み」または「保存と検証が完了」と表示されることを確認します。元データの欠落は、文献に記録された参照先にファイル本体がない件数です。</li>
+<li>実行ログに「本日分は保存済み」または「保存と検証が完了」と表示されることを確認します。期限切れのデータがない日には「期限時の処理 完全削除　今回の対象 0件」と表示されます。元データの欠落は、文献に記録された参照先にファイル本体がない件数です。</li>
 </ol>
 </section>
 <section id="clock"><h2>4　毎日実行する時刻を登録する</h2>
@@ -86,8 +86,8 @@ textarea{width:100%;height:210px;font-size:.8rem;background:#fff;border:1px soli
 <section id="check"><h2>運用と復元</h2>
 <p><a href="__ROOT__" target="_blank" rel="noopener noreferrer">管理者専用の保存先</a>の「暗号化データ」には、毎日の一覧 <code>.bks</code> とファイルの暗号化した部分 <code>.bkn</code> が入ります。ファイル名の日時はUTC、日次の判定と復元画面は日本時間です。共有・移動・個別削除は避けてください。</p>
 <ul><li>保存日の翌月同日が期限です。同じ日付がない場合は翌月末になります。たとえば1月1日分は2月1日、1月31日分は2月末が期限です。月別の長期保存は行いません。</li>
-<li>その日の保存と検証が完了すると、期限切れの一覧と不要なパーツを削除します。残すバックアップで使うパーツや元のPDFは残ります。初期設定ではゴミ箱へ移すため、通常はさらに30日間容量を使います。</li>
-<li>期限日に容量を空けたい場合だけ、Apps Script の「プロジェクトの設定」→「スクリプト プロパティ」に <code>BUNKEN_EXPIRY_MODE</code> を追加し、値を <code>PERMANENT</code> にします。<strong>次回から期限切れ分は完全削除され、元に戻せません。</strong> ゴミ箱にあるファイルは処理しません。このプロパティを削除すると、今後の削除方法が初期設定に戻ります。</li>
+<li>その日の保存と検証が完了すると、専用フォルダにある期限切れの一覧と不要なパーツだけを完全削除します。残すバックアップで使うパーツ、元のPDF、ほかのファイル、ゴミ箱の中身には触れません。容量表示への反映に時間がかかる場合があります。</li>
+<li>完全削除のための追加設定は不要です。以前にスクリプト プロパティ <code>BUNKEN_EXPIRY_MODE</code> を <code>TRASH</code> に設定した場合だけ、値を <code>PERMANENT</code> に変更してください。</li>
 <li>「転送用の鍵」が原因なら、プロパティ名とVaultの鍵の種類を確認します。時間制限で停止した場合は再実行で未転送分から続きます。処理の結果は <code>BUNKEN_LAST_RESULT</code> にも記録されます。</li>
 <li>ファイル本体が失われていた参照は、バックアップだけでは復元できません。元のPDFが見つかったら該当の文献に再登録します。</li>
 <li>Windowsでは「暗号化データ」全体と<a href="__RESTORE__" target="_blank" rel="noopener noreferrer">復元用ZIP</a>をローカルの同期対象外に展開します。<code>restore.cmd</code> を開き、日時と復元鍵を指定します。復元先は新規フォルダです。</li></ul>

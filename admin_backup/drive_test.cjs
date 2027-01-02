@@ -43,11 +43,19 @@ function fixture() {
       items.set(id,f);
       return f;
     },
-    update(patch, id) { assert.equal(patch.trashed,true);items.get(id).trashed=true;return {id,trashed:true}; },
-    remove(id) { assert.equal(props.get('BUNKEN_EXPIRY_MODE'),'PERMANENT');assert.ok(items.delete(id)); }
+    update(patch, id) {
+      assert.equal(props.get('BUNKEN_EXPIRY_MODE'),'TRASH');
+      assert.equal(patch.trashed,true);
+      items.get(id).trashed=true;
+      return {id,trashed:true};
+    },
+    remove(id) {
+      assert.equal(props.get('BUNKEN_EXPIRY_MODE') ?? 'PERMANENT','PERMANENT');
+      assert.ok(items.delete(id));
+    }
   };
   const context = vm.createContext({
-    PropertiesService: {getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v)})},
+    PropertiesService: {getScriptProperties:()=>({getProperty:k=>props.get(k) ?? null,setProperty:(k,v)=>props.set(k,v)})},
     LockService: {getScriptLock:()=>({tryLock:()=>!flags.lock,releaseLock:()=>{flags.released=true;}})},
     Drive: {Files:api},
     DriveApp: {getFileById:id=>({getBlob:()=>({getDataAsString:()=>items.get(id).blob.toString()})})},
@@ -174,17 +182,19 @@ test('day 31 of a long month is retained, and Feb 28 clears Jan 28 through 31',(
 
 test('rotate on successful save even with just two dates, respecting the JST day boundary',()=>{
   const v=fixture();
-  v.run();
+  assert.ok(!v.props.has('BUNKEN_EXPIRY_MODE'));
+  assert.match(v.run(),/期限時の処理 完全削除　今回の対象 0件/);
   v.files.delete(first);
   v.flags.at='2027-01-31T14:59:59.999Z';
   v.run();
   assert.ok(!v.items.get('file-0').trashed && !v.items.get('file-2').trashed);
   v.flags.at='2027-01-31T15:00:00.000Z';
-  assert.match(v.run(),/期限切れ 1世代　未使用 1パーツ/);
-  assert.ok(v.items.get('file-0').trashed && v.items.get('file-2').trashed);
+  assert.match(v.run(),/期限切れ 1世代　未使用 1パーツ　完全削除/);
+  assert.ok(!v.items.has('file-0') && !v.items.has('file-2'));
   assert.ok(!v.items.get('file-1').trashed);
   assert.match(v.run(),/保存済み/);
-  assert.equal([...v.items.values()].filter(x=>x.trashed).length,2);
+  assert.match(v.props.get('BUNKEN_LAST_RESULT'),/期限時の処理 完全削除　今回の対象 0件/);
+  assert.equal([...v.items.values()].filter(x=>x.trashed).length,0);
 });
 
 test('failed daily upload never discards an old backup and retries clean up only after success',()=>{
@@ -195,10 +205,11 @@ test('failed daily upload never discards an old backup and retries clean up only
   v.flags.fail=hash('third')+'-0';
   v.files.set(v.flags.fail,Buffer.alloc(32));
   assert.throws(v.run);
+  assert.deepEqual([...v.items.keys()],['file-0','file-1','file-2']);
   assert.ok([...v.items.values()].every(f=>!f.trashed));
   v.flags.fail='';
   v.run();
-  assert.ok(v.items.get('file-0').trashed && v.items.get('file-2').trashed);
+  assert.ok(!v.items.has('file-0') && !v.items.has('file-2'));
   assert.ok(!v.items.get('file-1').trashed);
 });
 
@@ -218,11 +229,10 @@ test('cleanup defers when a referenced file is missing, time runs out or history
     }
     if(failure==='new manifest'){
       const api=v.context.Drive.Files;
-      const update=api.update;
-      api.update=(patch,id)=>{
-        update(patch,id);
+      const remove=api.remove;
+      api.remove=id=>{
+        remove(id);
         if(id===firstSnap.id) v.items.set('external',{...firstSnap,id:'external',trashed:false});
-        return {id,trashed:true};
       };
     }
     if(failure==='renamed'){
@@ -231,8 +241,8 @@ test('cleanup defers when a referenced file is missing, time runs out or history
       api.get=id=>id===firstSnap.id?{...get(id),name:'changed'}:get(id);
     }
     assert.throws(v.run);
-    if(failure!=='missing') assert.ok(!old.trashed);
-    if(failure!=='new manifest') assert.ok(!firstSnap.trashed);
+    if(failure!=='missing') assert.ok(v.items.has(old.id) && !old.trashed);
+    if(failure!=='new manifest') assert.ok(v.items.has(firstSnap.id) && !firstSnap.trashed);
     assert.ok(!v.items.get('file-1').trashed);
     if(failure==='timeout'){
       assert.match(v.props.get('BUNKEN_LAST_RESULT'),/未完了/);
@@ -251,7 +261,7 @@ test('clean interrupted and never-committed uploads only after their own calenda
   assert.ok(!v.items.get('file-0').trashed);
   v.flags.at='2027-02-01T03:00:00.000Z';
   v.run();
-  assert.ok(v.items.get('file-0').trashed);
+  assert.ok(!v.items.has('file-0'));
   assert.ok(!v.items.get('file-1').trashed);
 });
 
@@ -284,6 +294,7 @@ test('a failed trash call or an unrecognized manifest does not orphan any retain
     v.files.delete(first);
     v.flags.at='2027-02-01T00:00:00.000Z';
     if(failure==='unconfirmed'){
+      v.props.set('BUNKEN_EXPIRY_MODE','TRASH');
       v.context.Drive.Files.update=(patch,id)=>({id,trashed:false});
       assert.throws(v.run,/ゴミ箱/);
     } else {
@@ -301,7 +312,7 @@ test('a recently repaired part exclusive to an expired snapshot expires with the
   v.files.delete(first);
   v.flags.at='2027-02-01T00:00:00.000Z';
   v.run();
-  assert.ok(v.items.get('file-0').trashed);
+  assert.ok(!v.items.has('file-0'));
   assert.ok(!v.items.get('file-1').trashed);
 });
 
@@ -329,11 +340,13 @@ test('explicit permanent expiry deletes only expired snapshots and their unused 
 test('invalid expiry setting leaves the completed daily backup and all history untouched',()=>{
   const v=fixture();
   v.run();
-  v.props.set('BUNKEN_EXPIRY_MODE','permanent');
   v.flags.at='2027-03-01T00:00:00.000Z';
-  assert.throws(v.run,/BUNKEN_EXPIRY_MODE/);
-  assert.equal(v.items.size,4);
-  assert.ok([...v.items.values()].every(f=>!f.trashed));
+  for (const mode of ['permanent','',' PERMANENT','false']) {
+    v.props.set('BUNKEN_EXPIRY_MODE',mode);
+    assert.throws(v.run,/BUNKEN_EXPIRY_MODE/);
+    assert.equal(v.items.size,4);
+    assert.ok([...v.items.values()].every(f=>!f.trashed));
+  }
   v.props.set('BUNKEN_EXPIRY_MODE','TRASH');
   assert.match(v.run(),/ゴミ箱へ移動/);
   assert.equal(v.items.size,4);
@@ -367,5 +380,46 @@ test('permanent cleanup validates inventory, file metadata and the result of eac
     assert.ok(v.items.has('file-0') && v.items.has('file-1') && v.items.has('file-3'));
     assert.equal(v.items.has('file-2'),failure!=='part remains');
     assert.ok([...v.items.values()].every(f=>!f.trashed));
+  }
+});
+
+test('default cleanup protects other Drive files, earlier trash and any still needed copy',()=>{
+  const v=fixture();
+  v.run();
+  const old=v.items.get('file-2');
+  v.items.set('bin',{...old,id:'bin',trashed:true});
+  v.items.set('notes',{...old,id:'notes',name:'notes.txt',mimeType:'text/plain'});
+  v.flags.at='2027-01-15T01:00:00.000Z';
+  v.run();
+  v.files.delete(first);
+  v.flags.at='2027-02-01T01:00:00.000Z';
+  assert.match(v.run(),/期限切れ 1世代　未使用 0パーツ　完全削除/);
+  assert.ok(!v.items.has(old.id) && v.items.has('file-0'));
+  v.flags.at='2027-02-15T01:00:00.000Z';
+  assert.match(v.run(),/期限切れ 1世代　未使用 1パーツ　完全削除/);
+  assert.deepEqual([...v.items.keys()],['file-1','bin','notes','file-4','file-5']);
+  assert.ok(v.items.get('bin').trashed && !v.items.get('notes').trashed);
+});
+
+test('default permanent cleanup stops on an ambiguous list or a changed target',()=>{
+  for (const failure of ['duplicate','type','size','owner','time','parent','shared','checksum']) {
+    const v=fixture();
+    v.run();
+    v.files.delete(first);
+    v.flags.at='2027-02-01T01:00:00.000Z';
+    const api=v.context.Drive.Files;
+    const {get,list}=api;
+    const changes={
+      type:{mimeType:'application/vnd.google-apps.folder'}, size:{size:'0'}, owner:{ownedByMe:false},
+      time:{createdTime:v.flags.at}, parent:{parents:['other']}, shared:{shared:true}, checksum:{sha256Checksum:'changed'}
+    };
+    api.get=id=>id==='file-2'?{...get(id),...changes[failure]}:get(id);
+    api.list=opts=>{
+      const result=list(opts);
+      if(failure==='duplicate' && opts.pageToken) result.files.push(v.items.get('file-2'));
+      return result;
+    };
+    assert.throws(v.run,/重複|所有者|変更されました/);
+    assert.ok(['file-0','file-1','file-2'].every(id=>v.items.has(id) && !v.items.get(id).trashed));
   }
 });

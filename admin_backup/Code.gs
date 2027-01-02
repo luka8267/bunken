@@ -1,5 +1,6 @@
 // Copy the private configured version to a standalone Apps Script owned by the administrator.
 // Enable the advanced Drive service v3. Keep the project private. A clock trigger is set in the UI.
+// Expired backups are permanently deleted after one calendar month unless explicitly set to TRASH.
 const CONFIG = Object.freeze({
   endpoint: 'https://PROJECT_REF.supabase.co/functions/v1/bunken-admin-backup/',
   root: 'PRIVATE_ROOT_ID',
@@ -39,7 +40,7 @@ function folders_() {
 }
 
 function files_() {
-  const objects = new Map(), snapshots = [];
+  const objects = new Map(), snapshots = [], seen = new Set();
   let page;
   do {
     const options = {q: "'" + CONFIG.folder + "' in parents and trashed = false",
@@ -52,6 +53,9 @@ function files_() {
       const o = PART_NAME.exec(f.name), s = SNAP_NAME.exec(f.name);
       require_(s || !/\.bks$/i.test(f.name), '保存一覧のファイル名を確認してください。');
       if (!o && !s) return;
+      require_(f.id && !seen.has(f.id) && f.mimeType === 'application/octet-stream',
+        '保存先のファイルの重複と種類を確認してください。');
+      seen.add(f.id);
       require_((o ? o[1] : s[2]) === CONFIG.tag, '鍵の異なる保存先です。');
       require_((o || s)[3] === f.sha256Checksum, '保存済みデータの検証に失敗しました。');
       if (o) {
@@ -161,9 +165,11 @@ function plan_(history, asOf) {
 }
 
 function rotate_(inventory, deadline, asOf) {
-  const mode = PropertiesService.getScriptProperties().getProperty('BUNKEN_EXPIRY_MODE') || 'TRASH';
+  const setting = PropertiesService.getScriptProperties().getProperty('BUNKEN_EXPIRY_MODE');
+  const mode = setting == null ? 'PERMANENT' : setting;
   require_(mode === 'TRASH' || mode === 'PERMANENT',
     '保存済みですが整理を中止しました。BUNKEN_EXPIRY_MODE の値を確認してください。');
+  const action = mode === 'PERMANENT' ? '完全削除' : 'ゴミ箱へ移動';
   function checkTime() {
     require_(Date.now() < deadline, '保存済みですが整理が未完了です。再実行してください。');
   }
@@ -181,14 +187,15 @@ function rotate_(inventory, deadline, asOf) {
     if (plan.past.has(id) || (Number.isFinite(Date.parse(f.createdTime)) &&
         expiresOn_(f.createdTime) <= today)) unused.push(f);
   }
-  if (!plan.expired.length && !unused.length) return '';
+  if (!plan.expired.length && !unused.length) return '　期限時の処理 ' + action + '　今回の対象 0件';
   folders_();
   function discard(f) {
     checkTime();
     const actual = Drive.Files.get(f.id, {fields: FIELDS});
     private_(actual, CONFIG.folder);
     require_(actual.id === f.id && actual.name === f.name && actual.sha256Checksum === f.sha256Checksum &&
-      actual.mimeType !== 'application/vnd.google-apps.folder', '世代管理中に変更されました。');
+      actual.mimeType === 'application/octet-stream' && actual.size === f.size && actual.createdTime === f.createdTime,
+      '世代管理中に変更されました。');
     if (mode === 'PERMANENT') {
       // Drive v3 files.delete is named remove in Apps Script. Never empty the account's trash.
       Drive.Files.remove(f.id);
@@ -221,8 +228,7 @@ function rotate_(inventory, deadline, asOf) {
       require_(unused.every(f => !ids.has(f.id)), '不要なパーツの削除を確認できません。');
     }
   }
-  return '　期限切れ ' + plan.expired.length + '世代　未使用 ' + unused.length + 'パーツ　' +
-    (mode === 'PERMANENT' ? '完全削除' : 'ゴミ箱へ移動');
+  return '　期限切れ ' + plan.expired.length + '世代　未使用 ' + unused.length + 'パーツ　' + action;
 }
 
 function backupDaily() {
